@@ -679,3 +679,32 @@ body:has(#sw-update:not([hidden])) .view { padding-bottom: calc(var(--nav-h) + 5
   .seg5 .seg-btn span { display: none; }
   .commit-box b { font-size: .95rem; }
 }
+
+/* ---------- v2.12: reminders, progress notes ---------- */
+.switch-row.compact { align-items: center; font-size: .9rem; }
+ul.plain { list-style: none; padding: 0; margin: .3rem 0 .6rem; }
+ul.plain li { margin: .15rem 0; }
+.pn-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .4rem .8rem; padding: .55rem 0; border-bottom: 1px dashed #e3e8ee; }
+.pn-skill { font-weight: 600; flex: 1 1 200px; }
+.pn-rates { display: flex; gap: .35rem; flex-wrap: wrap; }
+.pn-rate { position: relative; cursor: pointer; }
+.pn-rate input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.pn-rate span { display: inline-block; padding: .35rem .6rem; border: 1.5px solid #d5dde6; border-radius: 999px; font-size: .85rem; background: #fff; white-space: nowrap; }
+.pn-rate input:checked + span { border-color: var(--green, #6cc48a); background: #eaf7ef; font-weight: 700; }
+.pn-rate input:focus-visible + span { outline: 2px solid #38a8e0; outline-offset: 2px; }
+.pn-card { border: 2px solid #38a8e0; border-radius: 10px; padding: 10px 12px; margin: 6px 0; break-inside: avoid; }
+.pn-head { display: flex; justify-content: space-between; gap: 10px; margin-bottom: 6px; }
+.pn-term { text-align: right; }
+.pn-table td.c, .pn-table th.c { text-align: center; width: 18%; }
+.pn-remark p { margin: .2rem 0 .6rem; white-space: pre-wrap; }
+.pn-sign { display: flex; justify-content: space-between; gap: 10px; margin-top: 18px; }
+.pn-sign span { flex: 1; border-top: 1px solid #9aa7b4; padding-top: 3px; text-align: center; font-size: .85em; }
+@media print { .pn-break { break-after: page; page-break-after: always; height: 0; } }
+@media print {
+  .mrep .card { padding: 4px 8px !important; margin: 0 0 5px !important; box-shadow: none !important; }
+  .mrep .card h3 { font-size: 10.5pt !important; margin: 2px 0 3px !important; }
+  .mrep .table td, .mrep .table th { padding: 1.5px 6px !important; font-size: 8.5pt !important; }
+  .mrep .stats { gap: 4px !important; margin-bottom: 5px !important; }
+  .mrep .stat { padding: 4px 6px !important; min-height: 0 !important; }
+  .mrep p.small, .mrep p.muted { margin: 2px 0 !important; font-size: 8pt !important; }
+}

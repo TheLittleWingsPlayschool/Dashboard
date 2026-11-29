@@ -18,6 +18,9 @@ const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const ALLOWED_ORIGINS = ["https://thelittlewingsplayschool.github.io"];
 const CLASSES: Record<string, string> = { toddlers: "Toddlers", nursery: "Nursery", lkg: "LKG", ukg: "UKG" };
+// v2.12: the website's "Schedule a Campus Visit" form uses these values.
+const CLASS_ALIASES: Record<string, string> = { toddler: "toddlers", playgroup: "toddlers", "pre-kg": "nursery", prekg: "nursery" };
+const KINDS = ["Campus Visit Request", "AI Call Lead", "Enquiry"];
 const RELATIONS = ["Father", "Mother", "Guardian"];
 
 const db = createClient(SUPABASE_URL, SERVICE_KEY, { auth: { autoRefreshToken: false, persistSession: false } });
@@ -99,7 +102,12 @@ Deno.serve(async (req) => {
   const relation = RELATIONS.includes(String(b.relation)) ? String(b.relation) : "Guardian";
   const phone = normPhone(b.phone);
   const dob = /^\d{4}-\d{2}-\d{2}$/.test(String(b.dob || "")) ? String(b.dob) : "";
-  const classId = CLASSES[String(b.classId || "")] ? String(b.classId) : "";
+  const rawClass = String(b.classId || "").toLowerCase().trim();
+  const classKey = CLASS_ALIASES[rawClass] || rawClass;
+  const classId = CLASSES[classKey] ? classKey : "";
+  const webRef = /^[A-Za-z0-9-]{3,30}$/.test(String(b.ref || "")) ? String(b.ref) : "";
+  const kind = KINDS.includes(String(b.kind)) ? String(b.kind) : "Enquiry";
+  const ageText = clean(b.childAge, 60);
   const address = clean(b.address, 200);
   const message = clean(b.message, 600);
   const today = istToday();
@@ -129,7 +137,8 @@ Deno.serve(async (req) => {
     date: today, source: "Website", status: "New", web: true, seen: false,
     childName, dob, relation, parentName, phone, address,
     classWanted: classId ? CLASSES[classId] : "",
-    notes: [classId ? "Class asked: " + CLASSES[classId] + "." : "", message ? "Message: " + message : ""].filter(Boolean).join(" "),
+    notes: [kind !== "Enquiry" ? kind + (webRef ? " " + webRef : "") + "." : "", classId ? "Class asked: " + CLASSES[classId] + "." : "", ageText && !classId ? "Age: " + ageText + "." : "", message ? "Message: " + message : ""].filter(Boolean).join(" "),
+    webRef, webKind: kind,
     feedback: "", createdAt: now,
   };
   if (relation === "Father") { data.fatherName = parentName; data.fatherPhone = phone; }

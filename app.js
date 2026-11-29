@@ -7,7 +7,7 @@
 (function () {
   'use strict';
 
-  var APP_VERSION = '2.11.0';
+  var APP_VERSION = '2.12.0';
   // Part B (language toggle + phone alerts): on since v2.7.0.
   var PART_B = true;
   var PARENT_DOMAIN = 'parents.littlewings.app';
@@ -74,7 +74,7 @@
     // v2.6: vans, student_docs, promotions, feedback (admin only) + "classed"
     // tables that carry a class_id column (teacher: own class; admin: all).
     var GENERIC = ['payments', 'enquiries', 'staff', 'holidays', 'expenses', 'salaries', 'staff_attendance', 'fee_reminders', 'vans', 'student_docs', 'promotions', 'feedback'];
-    var CLASSED = ['class_posts', 'timetables', 'exams', 'marks', 'albums'];
+    var CLASSED = ['class_posts', 'timetables', 'exams', 'marks', 'albums', 'progress_notes'];
     var TABLES = ['settings', 'users', 'students', 'attendance'].concat(GENERIC, CLASSED);
     var DB = ['settings', 'students', 'student_fees', 'attendance'].concat(GENERIC, CLASSED);
     var ADMIN_ONLY = { student_fees: 1, payments: 1, enquiries: 1, staff: 1, expenses: 1, salaries: 1, staff_attendance: 1, fee_reminders: 1, vans: 1, student_docs: 1, promotions: 1, feedback: 1 };
@@ -460,7 +460,7 @@
     S.salaries = asArray(Store.load('salaries', []));
     S.staff_attendance = asArray(Store.load('staff_attendance', []));
     S.fee_reminders = asArray(Store.load('fee_reminders', []));
-    ['vans', 'student_docs', 'promotions', 'feedback', 'class_posts', 'timetables', 'exams', 'marks', 'albums'].forEach(function (k) { S[k] = asArray(Store.load(k, [])); });
+    ['vans', 'student_docs', 'promotions', 'feedback', 'class_posts', 'timetables', 'exams', 'marks', 'albums', 'progress_notes'].forEach(function (k) { S[k] = asArray(Store.load(k, [])); });
   }
   function persist() {
     for (var i = 0; i < arguments.length; i++) Store.save(arguments[i], S[arguments[i]]);
@@ -1245,7 +1245,7 @@
     attClass: null, attDate: null, attTab: 'mark', attMonth: null, drafts: {},
     feeMonth: null, feeTab: 'pending',
     enqFilter: 'All', enqSearch: '', staffSearch: '', lastRoute: '',
-    pendClass: '', repTab: 'fees', repMonth: null, expMonth: null, staffTab: 'list', salMonth: null, sattDate: null, sattDraft: null, attForce: {}
+    pendClass: '', repTab: 'month', repMonth: null, expMonth: null, staffTab: 'list', salMonth: null, sattDate: null, sattDraft: null, attForce: {}
   };
   var ROUTES = {
     dashboard: { title: 'Dashboard', tTitle: 'My Class', icon: '🏠', roles: ['admin', 'teacher'], render: viewDashboard },
@@ -1285,6 +1285,7 @@
     applyLangAttr();
     var so = $('[data-act=logout] .hide-xs'); if (so) so.textContent = t('Sign out');
     render();
+    if (isAdmin() && PART_B) setTimeout(function () { try { apushSync(); } catch (e) { /* ignore */ } }, 2500);
   }
   function render() {
     if (!ME) return;
@@ -2617,7 +2618,8 @@
     var rec = { id: x.s.id, at: new Date().toISOString(), amount: x.total, months: x.months, count: (r && r.count || 0) + 1, by: (ME && ME.name) || '' };
     S.fee_reminders = S.fee_reminders.filter(function (y) { return y.id !== x.s.id; }).concat([rec]);
     persist('fee_reminders');
-    if (S.settings.showFeesToParents === true) pushNotify('fee', { ref: x.s.id });
+    logReminder(x, 'whatsapp', 'opened', remLang());
+    if (S.settings.showFeesToParents === true) pushNotify('fee', { ref: x.s.id, amount: x.total });
   }
   function feeRulesNote() {
     var r = feeRules(), out = [];
@@ -2629,6 +2631,8 @@
   function viewPending() {
     var cls = UI.pendClass || '';
     var rows = pendingRows(cls);
+    if (UI.remNowOnly) rows = rows.filter(function (x) { return x.now > 0; });
+    setTimeout(function () { remRunsLoad(); }, 0);
     var tot = rows.reduce(function (a, x) { a.t += x.total; a.n += x.now; a.o += x.over; return a; }, { t: 0, n: 0, o: 0 });
     var canRemind = rows.filter(function (x) { return x.phone; }).length;
     // v2.11: commitment (committed fee for the whole period) per student.
@@ -2646,31 +2650,31 @@
         }).join('') + '</tbody><tfoot><tr class="tot"><td colspan="3"><b>' + esc(t('Total')) + ' (' + commits.length + ')</b></td><td class="num" data-label="' + esc(t('Commitment')) + '"><b>' + inr(ctot.c) + '</b></td><td class="num" data-label="' + esc(t('Paid')) + '"><b>' + inr(ctot.p) + '</b></td><td class="num" data-label="' + esc(t('Balance')) + '"><b>' + inr(ctot.b) + '</b></td></tr></tfoot></table></div>' : '<p class="muted">' + esc(t('No commitments yet.')) + '</p>') +
       (noMonths.length ? '<p class="small warn-t">⚠️ ' + esc(t('Monthly payers without number of months')) + ': ' + noMonths.map(function (s) { return '<button type="button" class="link" data-act="student-edit" data-id="' + esc(s.id) + '">' + esc(s.name) + (s.enrollNo ? ' (' + esc(s.enrollNo) + ')' : '') + '</button>'; }).join(', ') + '</p>' : '') + '</section>';
     var html = '<div class="toolbar">' + field('Class', '<select data-change="pend-class">' + options([{ value: '', label: 'All classes' }].concat(CLASSES.map(function (c) { return { value: c.id, label: c.emoji + ' ' + c.name }; })), cls) + '</select>') +
-      '<button class="btn wa-btn" data-act="remind-all"' + (canRemind ? '' : ' disabled') + '>' + WA_SVG + ' Remind all (' + canRemind + ')</button></div>';
+      '<button class="btn wa-btn" data-act="remind-all"' + (canRemind ? '' : ' disabled') + '>' + WA_SVG + ' ' + esc(t('Send all')) + ' (' + canRemind + ')</button></div>';
     html += '<div class="stats">' + stat('👪', 'Students with dues', String(rows.length), cls ? className(cls) : 'All classes', 'sky') +
       stat('📅', fmtMonth(thisMonth()) + ' pending', inr(tot.n), 'This month', 'yellow') +
       stat('⚠️', 'Overdue', inr(tot.o), 'Earlier months', 'coral') +
       stat('⏳', 'Total pending', inr(tot.t), 'As on ' + fmtDate(todayISO()), 'purple') +
       stat('📒', t('Commitment balance'), inr(ctot.b), t('Committed') + ' ' + inr(ctot.c) + ' · ' + t('Paid') + ' ' + inr(ctot.p), 'green') + '</div>';
-    html += feeRulesNote();
-    if (!rows.length) return html + emptyState('🎉', 'No pending fees', 'Every student is paid up to ' + fmtMonth(thisMonth()) + '.') + commitTable;
+    html += feeRulesNote() + remToolsHTML();
+    if (!rows.length) return html + emptyState('🎉', 'No pending fees', 'Every student is paid up to ' + fmtMonth(thisMonth()) + '.') + commitTable + remLogHTML();
     html += '<div class="pf-list">' + rows.map(function (x) {
       var r = x.rem; x.ci = commitInfo(x.s);
       return '<article class="pf-card' + (x.over > 0 ? ' over' : '') + '"><div class="pf-top"><div><b>' + esc(x.s.name) + '</b><small>' + esc(classLabel(x.s)) + ' · ' + esc(primaryName(x.s) || 'Parent') + (x.phone ? ' · ' + esc(x.phone) : '') + '</small></div><b class="pf-amt coral-t">' + inr(x.total) + '</b></div>' +
         (x.ci ? '<div class="pf-meta pf-commit"><span>' + esc(t('Commitment')) + ' <b>' + inr(x.ci.commitment) + '</b></span><span>' + esc(t('Paid')) + ' <b class="green-t">' + inr(x.ci.paid) + '</b></span><span>' + esc(t('Balance')) + ' <b class="coral-t">' + inr(x.ci.balance) + '</b></span></div>' : '') +
         '<div class="pf-meta"><span>This month <b>' + inr(x.now) + '</b></span>' + (x.over > 0 ? '<span class="warn-t">Earlier <b>' + inr(x.over) + '</b></span>' : '') + '<span>' + esc(window.LWReceipt ? window.LWReceipt.period(x.months) : '') + '</span>' + (x.fine ? '<span>incl. late fee ' + inr(x.fine) + '</span>' : '') + '</div>' +
         '<div class="pf-foot"><small class="muted">' + (r && r.at ? '🔔 Last reminded ' + esc(stampIST(r.at)) + (r.count > 1 ? ' · ' + r.count + ' times' : '') : 'Not reminded yet') + '</small><span class="row gap">' +
-        (x.phone ? '<a class="btn small wa-btn" href="' + esc(waHref(x.phone, reminderText(x))) + '" target="_blank" rel="noopener" data-act="remind-one" data-id="' + esc(x.s.id) + '">' + WA_SVG + ' Remind</a>' : '<span class="muted small">No mobile</span>') +
+        (x.phone ? '<a class="btn small wa-btn" href="' + esc(waHref(x.phone, reminderMsg(x))) + '" target="_blank" rel="noopener" data-act="remind-one" data-id="' + esc(x.s.id) + '">' + WA_SVG + ' ' + esc(t('Send')) + '</a>' : '<span class="muted small">No mobile</span>') +
         '<button class="btn small primary" data-act="pay-add" data-student="' + esc(x.s.id) + '" data-month="' + esc(x.months[0] || thisMonth()) + '">Collect</button></span></div></article>';
     }).join('') + '</div>';
-    return html + commitTable;
+    return html + commitTable + remLogHTML();
   }
   var remindQ = null;
   function openRemindAll() {
-    var rows = pendingRows(UI.pendClass || '').filter(function (x) { return x.phone; });
+    var rows = pendingRows(UI.pendClass || '').filter(function (x) { return x.phone && (!UI.remNowOnly || x.now > 0); });
     if (!rows.length) { toast('No parents with a mobile number to remind', 'err'); return; }
     remindQ = { list: rows, i: 0, sent: 0 };
-    openModal({ title: 'Remind all on WhatsApp', size: 'wide', body: '<div id="remind-step"></div>' });
+    openModal({ title: t('Send all on WhatsApp'), size: 'wide', body: '<div id="remind-step"></div>' });
     remindStep();
   }
   function remindStep() {
@@ -2682,7 +2686,7 @@
       remindQ = null; render();
       return;
     }
-    var x = q.list[q.i], r = x.rem, msg = reminderText(x);
+    var x = q.list[q.i], r = x.rem, msg = reminderMsg(x);
     box.innerHTML = '<p class="muted small">Reminder <b>' + (q.i + 1) + '</b> of ' + q.list.length + '. Tap <b>Send on WhatsApp</b>, press send in WhatsApp, then come back here for the next one.</p>' +
       '<div class="pf-card"><div class="pf-top"><div><b>' + esc(x.s.name) + '</b><small>' + esc(classLabel(x.s)) + ' · ' + esc(primaryName(x.s) || 'Parent') + ' · ' + esc(x.phone) + '</small></div><b class="pf-amt coral-t">' + inr(x.total) + '</b></div>' +
       '<div class="pf-foot"><small class="muted">' + (r && r.at ? '🔔 Last reminded ' + esc(stampIST(r.at)) : 'Not reminded yet') + '</small></div></div>' +
@@ -3157,12 +3161,12 @@
     sheet.push(['12 months', round2(tot.c), round2(tot.e), round2(tot.s), round2(tot.p)]);
     return { title: 'Collection vs expenses vs profit · ' + fmtMonth(months[0]) + ' – ' + fmtMonth(ym), html: html, sheets: [{ name: 'Profit', rows: sheet }] };
   }
-  var REPORTS = { fees: ['💰 Fees', reportFees], attendance: ['✅ Attendance', reportAttendance], enquiries: ['📝 Enquiries', reportEnquiries], profit: ['📈 Profit', reportProfit] };
-  function currentReport() { if (!REPORTS[UI.repTab]) UI.repTab = 'fees'; if (!isMonth(UI.repMonth)) UI.repMonth = thisMonth(); return REPORTS[UI.repTab][1](UI.repMonth); }
+  var REPORTS = { month: ['🗓️ Monthly report', reportMonthly], fees: ['💰 Fees', reportFees], attendance: ['✅ Attendance', reportAttendance], enquiries: ['📝 Enquiries', reportEnquiries], profit: ['📈 Profit', reportProfit] };
+  function currentReport() { if (!REPORTS[UI.repTab]) UI.repTab = 'month'; if (!isMonth(UI.repMonth)) UI.repMonth = thisMonth(); return REPORTS[UI.repTab][1](UI.repMonth); }
   function viewReports() {
     var rep = currentReport();
     var html = '<div class="seg-tabs rep-tabs">' + Object.keys(REPORTS).map(function (k) { return '<button type="button" class="' + (UI.repTab === k ? 'active' : '') + '" data-act="rep-tab" data-tab="' + k + '">' + REPORTS[k][0] + '</button>'; }).join('') + '</div>';
-    html += '<div class="toolbar">' + field('Month', '<input type="month" max="' + thisMonth() + '" value="' + UI.repMonth + '" data-change="rep-month">') + '<span class="row gap"><button class="btn ghost" data-act="rep-print">🖨️ Print / PDF</button><button class="btn ghost" data-act="rep-xlsx">📊 Excel</button></span></div>';
+    html += '<div class="toolbar">' + field('Month', '<input type="month" max="' + thisMonth() + '" value="' + UI.repMonth + '" data-change="rep-month">') + '<span class="row gap">' + (UI.repTab === 'month' ? '<button class="btn wa-btn" data-act="rep-share">' + WA_SVG + ' ' + esc(t('Share')) + '</button>' : '') + '<button class="btn ghost" data-act="rep-print">🖨️ Print / PDF</button><button class="btn ghost" data-act="rep-xlsx">📊 Excel</button></span></div>';
     return html + '<div id="report-body">' + rep.html + '</div>';
   }
   function exportReportsXlsx() {
@@ -3231,6 +3235,7 @@
       '<p class="muted small">The Parents app shows the same amounts (the database uses the same rules).</p><button class="btn primary">Save fee rules</button></form></section>';
     html += '<section class="card"><h2>💬 WhatsApp messages</h2><form class="form" data-form="templates" novalidate>' +
       field('Fee reminder', '<textarea name="tplFee" rows="5" maxlength="800">' + esc(feeTpl()) + '</textarea>') +
+      field('Fee reminder (తెలుగు)', '<textarea name="tplFeeTe" rows="5" maxlength="800" lang="te">' + esc(feeTplTe()) + '</textarea>') +
       field('Birthday wish', '<textarea name="tplBirthday" rows="4" maxlength="800">' + esc(bdayTpl()) + '</textarea>') +
       '<p class="muted small">Words in {curly brackets} are filled in for you: {parent} {child} {amount} {month} {class} {school} {phone} (birthday also {age}).</p>' +
       '<div class="row gap wrap"><button class="btn primary">Save messages</button><button type="button" class="btn ghost" data-act="tpl-reset">Reset to default</button></div></form></section>';
@@ -3499,6 +3504,8 @@
     if (b.length < 10) return fieldError(f, 'tplBirthday', 'Message is too short');
     S.settings.tplFee = a === TPL_FEE ? '' : a.slice(0, 800);
     S.settings.tplBirthday = b === TPL_BDAY ? '' : b.slice(0, 800);
+    var te = String(fd.get('tplFeeTe') || '').trim();
+    S.settings.tplFeeTe = !te || te === TPL_FEE_TE ? '' : te.slice(0, 800);
     persist('settings');
     toast('WhatsApp messages saved');
     render();
@@ -3544,11 +3551,11 @@
   }
   function cleanId(v) { v = String(v == null ? '' : v); return v && v.length <= 64 ? v : ''; }
   function mergeData(d) {
-    var c = { students: 0, payments: 0, enquiries: 0, staff: 0, days: 0, holidays: 0, expenses: 0, salaries: 0, staff_attendance: 0, fee_reminders: 0, vans: 0, class_posts: 0, timetables: 0, exams: 0, marks: 0, albums: 0 };
-    ['students', 'payments', 'enquiries', 'staff', 'holidays', 'expenses', 'salaries', 'staff_attendance', 'fee_reminders', 'vans', 'class_posts', 'timetables', 'exams', 'marks', 'albums'].forEach(function (t) {
+    var c = { students: 0, payments: 0, enquiries: 0, staff: 0, days: 0, holidays: 0, expenses: 0, salaries: 0, staff_attendance: 0, fee_reminders: 0, vans: 0, class_posts: 0, timetables: 0, exams: 0, marks: 0, albums: 0, progress_notes: 0 };
+    ['students', 'payments', 'enquiries', 'staff', 'holidays', 'expenses', 'salaries', 'staff_attendance', 'fee_reminders', 'vans', 'class_posts', 'timetables', 'exams', 'marks', 'albums', 'progress_notes'].forEach(function (t) {
       asArray(d[t]).forEach(function (r) {
         if (!r || typeof r !== 'object' || !cleanId(r.id)) return;
-        if ((t === 'students' || t === 'class_posts' || t === 'timetables' || t === 'exams' || t === 'marks') && !CLASS_BY_ID[r.classId]) return;
+        if ((t === 'students' || t === 'class_posts' || t === 'timetables' || t === 'exams' || t === 'marks' || t === 'progress_notes') && !CLASS_BY_ID[r.classId]) return;
         var rec = JSON.parse(JSON.stringify(r)); rec.id = String(r.id);
         var idx = -1;
         for (var i = 0; i < S[t].length; i++) if (S[t][i].id === rec.id) { idx = i; break; }
@@ -3569,7 +3576,7 @@
       var ct = Object.assign({}, S.settings.classTeachers, asObject(d.settings.classTeachers));
       S.settings = Object.assign({}, S.settings, d.settings, { receiptSeq: seq, classTeachers: ct });
     }
-    persist('settings', 'students', 'attendance', 'payments', 'enquiries', 'staff', 'holidays', 'expenses', 'salaries', 'staff_attendance', 'fee_reminders', 'vans', 'class_posts', 'timetables', 'exams', 'marks', 'albums');
+    persist('settings', 'students', 'attendance', 'payments', 'enquiries', 'staff', 'holidays', 'expenses', 'salaries', 'staff_attendance', 'fee_reminders', 'vans', 'class_posts', 'timetables', 'exams', 'marks', 'albums', 'progress_notes');
     return c;
   }
   function confirmMerge(obj, title, intro) {
@@ -4491,7 +4498,8 @@
       if (!box) return;
       pushCall('config').then(function (c) {
         if (!document.getElementById('alerts-status')) return;
-        box.innerHTML = c.configured ? '<p class="note">✅ Phone alerts are set up. Parents can tap “Turn on alerts” in the Parents app. Alerts go out for new notices, homework/updates, absent marks (today), gallery albums, and fee reminders (only while fees are shown to parents).</p>'
+        if (c.configured) setTimeout(apushSync, 0);
+        box.innerHTML = c.configured ? '<p class="note">✅ Phone alerts are set up. Parents can tap “Turn on alerts” in the Parents app. Alerts go out for new notices, homework/updates, absent marks (today), gallery albums, and fee reminders (only while fees are shown to parents).</p><h3>📱 ' + esc(t('Alerts on this phone (admin)')) + '</h3><div id="my-alerts">' + myAlertsInner() + '</div>'
           : '<div class="callout warn"><b>Phone alerts are not switched on yet</b><p>A one-time setup is needed in Supabase (2 minutes):</p><ol class="install-steps">' +
             '<li>Tap <b>Create alert keys</b> below. Two keys appear once, only on this screen (they are not saved anywhere).</li>' +
             '<li>Open <b>Supabase → your project → Edge Functions → Secrets</b> (Manage secrets).</li>' +
@@ -4500,14 +4508,352 @@
             '<button class="btn primary" data-act="vapid-gen">🔑 Create alert keys</button><div id="vapid-out"></div></div>';
       }).catch(function (e) { box.innerHTML = '<p class="note warn">Could not check alerts: ' + esc(e.message) + '</p>'; });
     }, 0);
-    return '<section class="card"><h2>🔔 ' + esc(t('Phone alerts')) + ' (Parents app)</h2><div id="alerts-status"><p class="muted">Checking…</p></div></section>';
+    return '<section class="card"><h2>🔔 ' + esc(t('Phone alerts')) + '</h2><div id="alerts-status"><p class="muted">Checking…</p></div></section>';
   }
+
+
+  /* =====================================================================
+   * v2.12 — fee reminders (English / Telugu, Send / Send all, automatic
+   * monthly list, log), admin phone alerts, monthly report, progress notes.
+   * ===================================================================== */
+  if (typeof I18N === 'object') {
+    var addMissing = function (o, add) { Object.keys(add).forEach(function (k) { if (!o[k]) o[k] = add[k]; }); };
+    addMissing(I18N.te, { 'Progress notes': 'ప్రగతి నివేదికలు', 'Progress note': 'ప్రగతి నివేదిక', 'Monthly report': 'నెలవారీ నివేదిక', 'Send': 'పంపు', 'Send all': 'అందరికీ పంపు', 'Send all on WhatsApp': 'అందరికీ WhatsApp లో పంపు',
+      'Reminder message': 'గుర్తు సందేశం', 'Automatic monthly reminder': 'ఆటోమేటిక్ నెలవారీ గుర్తు', 'Reminder log': 'గుర్తుల రికార్డు', 'Prepare list now': 'ఇప్పుడే జాబితా సిద్ధం చేయి', 'Change': 'మార్చు',
+      'On': 'ఆన్', 'Off': 'ఆఫ్', 'Term': 'టర్మ్', 'Term 1': 'టర్మ్ 1', 'Term 2': 'టర్మ్ 2', 'Term 3': 'టర్మ్ 3', 'Annual': 'వార్షికం', 'Write': 'రాయండి', 'Edit': 'మార్చు', 'Print all': 'అన్నీ ప్రింట్',
+      'Needs practice': 'ఇంకా సాధన కావాలి', 'Good': 'బాగుంది', 'Excellent': 'అద్భుతం', 'Share with parents': 'తల్లిదండ్రులతో పంచుకోండి', 'Teacher’s remark': 'టీచర్ అభిప్రాయం', 'Teacher': 'టీచర్',
+      'Speaking & listening': 'మాట్లాడటం & వినడం', 'Pre-reading (letters & sounds)': 'చదవడానికి సిద్ధత (అక్షరాలు & శబ్దాలు)', 'Pre-writing & fine motor': 'రాయడానికి సిద్ధత & చేతి నైపుణ్యం', 'Numbers & counting': 'సంఖ్యలు & లెక్కింపు',
+      'Drawing & colouring': 'బొమ్మలు & రంగులు', 'Rhymes, songs & music': 'రైమ్స్, పాటలు & సంగీతం', 'Social skills & sharing': 'సామాజిక నైపుణ్యం & పంచుకోవడం', 'Following routines': 'దినచర్య పాటించడం', 'Physical activity & play': 'శారీరక శ్రమ & ఆటలు',
+      'Alerts on this phone (admin)': 'ఈ ఫోన్‌లో అలర్ట్‌లు (అడ్మిన్)', 'Turn on alerts on this phone': 'ఈ ఫోన్‌లో అలర్ట్‌లు ఆన్ చేయండి', 'Send a test alert': 'టెస్ట్ అలర్ట్ పంపండి', 'Turn off': 'ఆఫ్ చేయండి', 'Share': 'షేర్' });
+    addMissing(I18N.hi, { 'Progress notes': 'प्रगति रिपोर्ट', 'Progress note': 'प्रगति रिपोर्ट', 'Monthly report': 'मासिक रिपोर्ट', 'Send': 'भेजें', 'Send all': 'सबको भेजें', 'Send all on WhatsApp': 'सबको WhatsApp पर भेजें',
+      'Reminder message': 'अनुस्मारक संदेश', 'Automatic monthly reminder': 'स्वचालित मासिक अनुस्मारक', 'Reminder log': 'अनुस्मारक रिकॉर्ड', 'Prepare list now': 'अभी सूची तैयार करें', 'Change': 'बदलें',
+      'On': 'चालू', 'Off': 'बंद', 'Term': 'टर्म', 'Annual': 'वार्षिक', 'Write': 'लिखें', 'Print all': 'सब प्रिंट करें', 'Needs practice': 'अभ्यास चाहिए', 'Good': 'अच्छा', 'Excellent': 'उत्कृष्ट',
+      'Share with parents': 'अभिभावकों से साझा करें', 'Teacher’s remark': 'शिक्षक की टिप्पणी', 'Alerts on this phone (admin)': 'इस फ़ोन पर अलर्ट (एडमिन)', 'Turn on alerts on this phone': 'इस फ़ोन पर अलर्ट चालू करें', 'Share': 'शेयर' });
+  }
+  var TPL_FEE_TE = 'నమస్కారం {parent} గారు, {school} నుండి. {child} యొక్క {month} ఫీజు {amount} బకాయి ఉంది. దయచేసి వీలైనంత త్వరగా చెల్లించండి. ఇప్పటికే చెల్లించి ఉంటే ఈ సందేశాన్ని పట్టించుకోకండి. ధన్యవాదాలు! 🙏\n{school}, {phone}';
+  function feeTplTe() { return String(S.settings.tplFeeTe || '').trim() || TPL_FEE_TE; }
+  function remLang() { var v = UI.remLang || lsGet('lw-rem-lang') || 'both'; return ['en', 'te', 'both'].indexOf(v) >= 0 ? v : 'both'; }
+  function lsGet(k) { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } }
+  function lsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* ignore */ } }
+  function autoRemindCfg() {
+    var a = S.settings.autoRemind && typeof S.settings.autoRemind === 'object' ? S.settings.autoRemind : {};
+    var d = parseInt(a.day, 10);
+    return { on: a.on === true, day: d >= 1 && d <= 31 ? d : 5, parents: a.parents === true };
+  }
+  // Logs one reminder in public.reminder_log (admin only; channel 'wa_api' is kept for a future WhatsApp Business API sender).
+  function logReminder(x, channel, status, lang) {
+    if (!SB || !isAdmin()) return;
+    SB.auth.getSession().then(function (r) {
+      var uidv = r.data.session && r.data.session.user && r.data.session.user.id;
+      if (!uidv) return;
+      return SB.from('reminder_log').insert({ student_id: x.s.id, month: thisMonth(), channel: channel, status: status || 'opened', amount: round2(x.total) || 0, lang: lang || null, created_by: uidv });
+    }).then(function (res) { if (res && res.error) console.warn('reminder_log', res.error.message); UI.remLogAt = 0; }).catch(function () { /* offline: the fee_reminders note still records it */ });
+  }
+  // Future: a WhatsApp Business API sender would implement this and log channel 'wa_api'. Not used now (no paid integrations).
+  var WA_SENDER = { mode: 'link', send: function (phone, text) { return waHref(phone, text); } };
+  function reminderMsg(x, lang) {
+    var st = S.settings;
+    var v = { parent: primaryName(x.s) || (lang === 'te' ? 'తల్లిదండ్రులు' : 'Parent'), child: x.s.name, amount: inr(x.total), month: window.LWReceipt ? window.LWReceipt.period(x.months) : fmtMonth(x.months[0]),
+      school: st.schoolName, phone: st.phone || '+91 79955 54105', class: className(x.s.classId), late: x.fine ? inr(x.fine) : '' };
+    var en = fillTpl(feeTpl(), v), te = fillTpl(feeTplTe(), v);
+    lang = lang || remLang();
+    return lang === 'en' ? en : lang === 'te' ? te : en + '\n\n' + te;
+  }
+  function remRunsLoad(force) {
+    if (!SB || !isAdmin()) return;
+    if (!force && UI.remLogAt && Date.now() - UI.remLogAt < 60000) return;
+    UI.remLogAt = Date.now();
+    Promise.all([
+      SB.from('reminder_runs').select('month,count,total,admin_sent,parents_sent,source,created_at').order('month', { ascending: false }).limit(3),
+      SB.from('reminder_log').select('id,student_id,month,channel,status,amount,lang,detail,created_at').order('created_at', { ascending: false }).limit(40)
+    ]).then(function (r) {
+      UI.remRuns = (r[0] && r[0].data) || []; UI.remLog = (r[1] && r[1].data) || [];
+      var box = document.getElementById('rem-auto'); if (box) box.innerHTML = remAutoInner();
+      var lb = document.getElementById('rem-log'); if (lb) lb.innerHTML = remLogInner();
+    }).catch(function () { /* offline */ });
+  }
+  function remAutoInner() {
+    var c = autoRemindCfg(), run = (UI.remRuns || [])[0];
+    var feesOn = S.settings.showFeesToParents === true;
+    return '<p>' + (c.on ? '✅ <b>' + esc(t('On')) + '</b> · ' + esc(t('every month on day')) + ' <b>' + c.day + '</b> (9:00 AM IST)' : '⏸️ <b>' + esc(t('Off')) + '</b>') + '</p>' +
+      '<ul class="small muted plain"><li>📋 ' + esc(t('The list of parents with a balance is prepared and you get a phone alert.')) + '</li>' +
+      '<li>📲 ' + esc(t('Parents app alert')) + ': ' + (c.parents ? (feesOn ? '<b>' + esc(t('On')) + '</b>' : esc(t('On, but fees are hidden from parents, so no alert is sent'))) : esc(t('Off'))) + '</li></ul>' +
+      (run ? '<p class="note">🗓️ ' + esc(t('Last list')) + ': <b>' + esc(fmtMonth(run.month)) + '</b> · ' + run.count + ' ' + esc(t('parents')) + ' · ' + inr(run.total) + ' · ' + esc(stampIST(run.created_at)) + (run.parents_sent ? ' · 📲 ' + run.parents_sent : '') + ' (' + esc(run.source === 'auto' ? t('automatic') : t('prepared now')) + ')</p>' : '') +
+      '<div class="row gap wrap"><button type="button" class="btn ghost small" data-act="rem-auto-edit">⚙️ ' + esc(t('Change')) + '</button><button type="button" class="btn ghost small" data-act="rem-prepare">📋 ' + esc(t('Prepare list now')) + '</button></div>';
+  }
+  var REM_CH = { whatsapp: '💬 WhatsApp', push: '📲 App alert', auto_push: '🤖 Auto app alert', wa_api: '💬 WhatsApp API' };
+  function remLogInner() {
+    var l = UI.remLog;
+    if (!l) return '<p class="muted small">' + esc(t('Loading…')) + '</p>';
+    if (!l.length) return '<p class="muted small">' + esc(t('No reminders sent yet.')) + '</p>';
+    return '<ul class="mini-list">' + l.slice(0, 40).map(function (r) {
+      var s = studentById(r.student_id);
+      return '<li><span><b>' + esc(s ? s.name : r.student_id) + '</b><small>' + esc(REM_CH[r.channel] || r.channel) + ' · ' + esc(r.status) + (r.lang ? ' · ' + esc(r.lang === 'both' ? 'EN+TE' : r.lang.toUpperCase()) : '') + (r.detail ? ' · ' + esc(r.detail) : '') + ' · ' + esc(stampIST(r.created_at)) + '</small></span><b>' + (r.amount != null ? inr(r.amount) : '') + '</b></li>';
+    }).join('') + '</ul>';
+  }
+  function remToolsHTML() {
+    var lang = remLang();
+    return '<section class="card"><h3>💬 ' + esc(t('Reminder message')) + '</h3><div class="toolbar">' +
+      field(t('Language'), '<select data-change="rem-lang">' + options([{ value: 'both', label: 'English + తెలుగు' }, { value: 'en', label: 'English' }, { value: 'te', label: 'తెలుగు' }], lang) + '</select>') +
+      '<label class="switch-row compact"><input type="checkbox" data-change="rem-now"' + (UI.remNowOnly ? ' checked' : '') + '><span>' + esc(t('Only parents with a balance this month')) + '</span></label></div>' +
+      '<p class="muted small">' + esc(t('Send opens WhatsApp with the message ready; press send in WhatsApp. Send all goes through the parents one by one.')) + ' <a href="#/settings">' + esc(t('Edit messages')) + '</a></p></section>' +
+      '<section class="card"><h3>🤖 ' + esc(t('Automatic monthly reminder')) + '</h3><div id="rem-auto">' + remAutoInner() + '</div></section>';
+  }
+  function remLogHTML() { return '<section class="card"><h3>🧾 ' + esc(t('Reminder log')) + '</h3><div id="rem-log">' + remLogInner() + '</div></section>'; }
+  function openAutoRemindForm() {
+    var c = autoRemindCfg();
+    openModal({ title: t('Automatic monthly reminder'), body: '<form class="form" novalidate>' +
+      '<label class="switch-row"><input type="checkbox" name="on"' + (c.on ? ' checked' : '') + '><span><b>' + esc(t('Prepare the reminder list every month')) + '</b><br><small class="muted">' + esc(t('You get a phone alert when it is ready (turn on alerts for this phone in Settings).')) + '</small></span></label>' +
+      '<div class="grid2">' + field(t('Day of the month'), '<input type="number" name="day" min="1" max="31" step="1" inputmode="numeric" value="' + c.day + '">', '<small class="hint">' + esc(t('1–31. If a month is shorter, its last day is used. Runs at 9:00 AM IST.')) + '</small>') + '</div>' +
+      '<label class="switch-row"><input type="checkbox" name="parents"' + (c.parents ? ' checked' : '') + '><span><b>' + esc(t('Also send a reminder alert to parents in the Parents app')) + '</b><br><small class="muted">' + esc(t('Only parents with a pending balance who turned on alerts. Needs “Show fees to parents”. At most one alert per child per day.')) + '</small></span></label>' +
+      '<div class="form-actions"><button type="button" class="btn ghost" data-act="modal-close">' + esc(t('Cancel')) + '</button><button class="btn primary">' + esc(t('Save')) + '</button></div></form>',
+      onSubmit: function (f) {
+        var d = parseInt(f.querySelector('[name=day]').value, 10);
+        if (!(d >= 1 && d <= 31)) { fieldError(f, 'day', 'Choose a day from 1 to 31'); return false; }
+        S.settings.autoRemind = { on: f.querySelector('[name=on]').checked, day: d, parents: f.querySelector('[name=parents]').checked };
+        persist('settings'); toast(t('Saved')); render(); return true;
+      } });
+  }
+  function prepareRemindersNow() {
+    if (!isAdmin()) return;
+    if (navigator.onLine === false) { toast('No internet. Please try again.', 'err'); return; }
+    var c = autoRemindCfg();
+    confirmBox(t('Prepare this month’s reminder list now?') + (c.parents && S.settings.showFeesToParents === true ? ' ' + t('Parents with alerts on also get an app reminder.') : ''), { ok: t('Prepare'), title: t('Prepare list now'), danger: false }).then(function (ok) {
+      if (!ok) return;
+      Store.flush().then(function () { return pushCall('prepare_reminders', { parents: c.parents }); }).then(function (r) {
+        toast('📋 ' + r.count + ' ' + t('parents') + ' · ' + inr(r.total) + (r.parentsSent ? ' · 📲 ' + r.parentsSent : ''));
+        remRunsLoad(true);
+      }).catch(function (e) { toast(e.message || 'Could not prepare the list', 'err'); });
+    });
+  }
+
+  /* ---------- admin phone alerts (this phone) ---------- */
+  var APUSH = { supported: 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window, on: false, busy: false, msg: '' };
+  function b64uToU8(s) { s = s.replace(/-/g, '+').replace(/_/g, '/'); while (s.length % 4) s += '='; var b = atob(s), u = new Uint8Array(b.length); for (var i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u; }
+  function dashSwReg() { return navigator.serviceWorker.getRegistration('./').then(function (r) { return r || navigator.serviceWorker.ready; }); }
+  function myAlertsInner() {
+    if (!APUSH.supported) return '<p class="muted small">' + esc(t('This browser cannot show alerts. Use Chrome on Android, or add the dashboard to the Home Screen on iPhone (iOS 16.4+).')) + '</p>';
+    return '<p>' + (APUSH.on ? '🔔 <b>' + esc(t('Alerts are on for this phone.')) + '</b>' : '🔕 ' + esc(t('Alerts are off for this phone.'))) + '</p>' +
+      '<p class="muted small">' + esc(t('You get an alert for each new website enquiry, each payment recorded, and when the monthly reminder list is ready.')) + '</p>' +
+      (APUSH.msg ? '<p class="note warn">' + esc(APUSH.msg) + '</p>' : '') +
+      '<div class="row gap wrap">' + (APUSH.on ? '<button type="button" class="btn ghost small" data-act="apush-test"' + (APUSH.busy ? ' disabled' : '') + '>📨 ' + esc(t('Send a test alert')) + '</button><button type="button" class="btn ghost small" data-act="apush-off"' + (APUSH.busy ? ' disabled' : '') + '>' + esc(t('Turn off')) + '</button>'
+        : '<button type="button" class="btn primary small" data-act="apush-on"' + (APUSH.busy ? ' disabled' : '') + '>🔔 ' + esc(t('Turn on alerts on this phone')) + '</button>') + '</div>';
+  }
+  function myAlertsRefresh() { var b = document.getElementById('my-alerts'); if (b) b.innerHTML = myAlertsInner(); }
+  function apushSync() {
+    if (!APUSH.supported || !SB || !ME) return;
+    dashSwReg().then(function (reg) { return reg && reg.pushManager.getSubscription(); }).then(function (sub) {
+      APUSH.on = !!(sub && Notification.permission === 'granted');
+      myAlertsRefresh();
+      if (APUSH.on && navigator.onLine !== false) { var j = sub.toJSON(), k = j.keys || {}; return SB.rpc('push_subscribe', { p_endpoint: j.endpoint, p_p256dh: k.p256dh, p_auth: k.auth, p_lang: LANG === 'te' || LANG === 'hi' ? LANG : 'en' }); }
+    }).catch(function () { /* quiet */ });
+  }
+  function apushOn() {
+    if (APUSH.busy) return;
+    APUSH.busy = true; APUSH.msg = ''; myAlertsRefresh();
+    var cfg;
+    pushCall('config').then(function (c) {
+      cfg = c;
+      if (!c.configured || !c.publicKey) throw new Error('Phone alerts are not set up yet.');
+      return Notification.requestPermission();
+    }).then(function (perm) {
+      if (perm !== 'granted') throw new Error('Notifications are blocked. Allow them for this site in the phone/browser settings, then try again.');
+      return dashSwReg();
+    }).then(function (reg) {
+      var key = b64uToU8(cfg.publicKey);
+      return reg.pushManager.getSubscription().then(function (old) {
+        if (!old) return reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+        var same = false;
+        try { var o = old.options && old.options.applicationServerKey && new Uint8Array(old.options.applicationServerKey); same = !!o && o.length === key.length && o.every(function (b, i) { return b === key[i]; }); } catch (e) { same = false; }
+        return same ? old : old.unsubscribe().then(function () { return reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key }); });
+      });
+    }).then(function (sub) {
+      var j = sub.toJSON(), k = j.keys || {};
+      return SB.rpc('push_subscribe', { p_endpoint: j.endpoint, p_p256dh: k.p256dh, p_auth: k.auth, p_lang: LANG === 'te' || LANG === 'hi' ? LANG : 'en' }).then(function (r) { if (r.error) throw r.error; });
+    }).then(function () { APUSH.busy = false; APUSH.on = true; toast('🔔 ' + t('Alerts turned on')); myAlertsRefresh(); })
+      .catch(function (e) { APUSH.busy = false; APUSH.msg = (e && e.message) || 'Could not turn on alerts.'; myAlertsRefresh(); });
+  }
+  function apushOff() {
+    APUSH.busy = true; myAlertsRefresh();
+    dashSwReg().then(function (reg) { return reg && reg.pushManager.getSubscription(); }).then(function (sub) {
+      if (!sub) return;
+      return SB.rpc('push_unsubscribe', { p_endpoint: sub.endpoint }).catch(function () {}).then(function () { return sub.unsubscribe(); });
+    }).catch(function () {}).then(function () { APUSH.busy = false; APUSH.on = false; toast(t('Alerts turned off')); myAlertsRefresh(); });
+  }
+
+  /* ---------- monthly report ---------- */
+  function monthlySummary(ym) {
+    var pays = S.payments.filter(function (p) { return (p.paidOn || '').slice(0, 7) === ym; });
+    var income = cashIn(ym), byMode = {};
+    pays.forEach(function (p) { var m = p.mode || 'Other'; byMode[m] = round2((byMode[m] || 0) + num(p.amount)); });
+    var exps = expensesIn(ym), expTot = sumAmt(exps);
+    var cats = EXP_CATS.map(function (c, i) { return { label: c, value: sumAmt(exps.filter(function (x) { return (x.category || 'Other') === c; })), color: EXP_COLORS[i] }; }).filter(function (x) { return x.value > 0; });
+    var other = round2(expTot - cats.reduce(function (a, x) { return a + x.value; }, 0));
+    if (other > 0.004) cats.push({ label: 'Other (old category)', value: other, color: '#c9ced6' });
+    var sal = salariesIn(ym), profit = round2(income - expTot - sal);
+    var stu = { P: 0, H: 0, m: 0 }, perClass = CLASSES.map(function (c) {
+      var t0 = { P: 0, H: 0, m: 0 };
+      activeStudents(c.id).forEach(function (s) { var a = attMonthStats(s, ym); t0.P += a.P; t0.H += a.H; t0.m += a.m; });
+      stu.P += t0.P; stu.H += t0.H; stu.m += t0.m;
+      return { c: c, pct: t0.m ? Math.round((t0.P + 0.5 * t0.H) / t0.m * 100) : null };
+    });
+    var stuPct = stu.m ? Math.round((stu.P + 0.5 * stu.H) / stu.m * 100) : null;
+    var staffList = S.staff.filter(function (s) { return s.status !== 'Left'; });
+    var sw = { worked: 0, marked: 0, cl: 0, pl: 0, absent: 0 };
+    staffList.forEach(function (s) { var x = staffMonthSummary(s.id, ym); sw.worked += x.worked; sw.cl += x.cl; sw.pl += x.pl; sw.absent += x.absent; sw.marked += x.schoolDays - x.notMarked; });
+    var staffPct = sw.marked ? Math.round(sw.worked / sw.marked * 100) : null;
+    var adm = S.students.filter(function (s) { return (s.admissionDate || '').slice(0, 7) === ym; }).sort(byName);
+    var enq = S.enquiries.filter(function (e) { return (e.date || '').slice(0, 7) === ym; });
+    return { ym: ym, income: income, byMode: byMode, payCount: pays.length, expTot: expTot, cats: cats, sal: sal, profit: profit, stuPct: stuPct, perClass: perClass, staffPct: staffPct, sw: sw, staffN: staffList.length,
+      adm: adm, enq: enq.length, enqWeb: enq.filter(function (e) { return e.source === 'Website'; }).length, enqConv: enq.filter(isConverted).length, wd: workingDays(ym).length };
+  }
+  function reportMonthly(ym) {
+    var m = monthlySummary(ym);
+    var pct = function (v) { return v == null ? '—' : v + '%'; };
+    var html = '<div class="stats">' + stat('💰', 'Income (fees received)', inr(m.income), m.payCount + ' payments', 'green') + stat('🧾', 'Expenses', inr(m.expTot), m.cats.length + ' categories', 'coral') +
+      stat('💸', 'Salaries', inr(m.sal), 'Paid in ' + fmtMonth(ym), 'yellow') + stat(m.profit >= 0 ? '📈' : '📉', m.profit >= 0 ? 'Profit' : 'Loss', inr(Math.abs(m.profit)), 'Income − expenses − salaries', m.profit >= 0 ? 'green' : 'coral') +
+      stat('🧒', 'Student attendance', pct(m.stuPct), m.wd + ' working days', 'sky') + stat('👩‍🏫', 'Staff attendance', pct(m.staffPct), m.staffN + ' staff', 'purple') +
+      stat('🎓', 'New admissions', String(m.adm.length), fmtMonth(ym), 'green') + stat('📝', 'Enquiries', String(m.enq), m.enqWeb + ' from website · ' + m.enqConv + ' admitted', 'sky') + '</div>';
+    html += '<section class="card"><h3>💰 Income by payment mode</h3><div class="table-wrap"><table class="table rep"><tbody>' + (Object.keys(m.byMode).length ? Object.keys(m.byMode).map(function (k) { return '<tr><td>' + esc(k) + '</td><td class="num">' + inr(m.byMode[k]) + '</td></tr>'; }).join('') : '<tr><td colspan="2" class="muted">No payments this month</td></tr>') +
+      '<tr class="tot"><td><b>Total</b></td><td class="num"><b>' + inr(m.income) + '</b></td></tr></tbody></table></div></section>';
+    html += '<section class="card"><h3>🧾 Expenses by category</h3><div class="table-wrap"><table class="table rep"><tbody>' + (m.cats.length ? m.cats.map(function (c) { return '<tr><td>' + esc(t(c.label)) + '</td><td class="num">' + inr(c.value) + '</td></tr>'; }).join('') : '<tr><td colspan="2" class="muted">No expenses this month</td></tr>') +
+      '<tr><td>Salaries</td><td class="num">' + inr(m.sal) + '</td></tr><tr class="tot"><td><b>Total spent</b></td><td class="num"><b>' + inr(round2(m.expTot + m.sal)) + '</b></td></tr>' +
+      '<tr class="tot"><td><b>' + (m.profit >= 0 ? 'Profit' : 'Loss') + '</b></td><td class="num"><b class="' + (m.profit >= 0 ? 'green-t' : 'coral-t') + '">' + inr(m.profit) + '</b></td></tr></tbody></table></div></section>';
+    html += '<section class="card"><h3>✅ Attendance</h3><div class="table-wrap"><table class="table rep"><thead><tr><th>Class</th><th class="num">Attendance %</th></tr></thead><tbody>' +
+      m.perClass.map(function (x) { return '<tr><td>' + x.c.emoji + ' ' + esc(x.c.name) + '</td><td class="num">' + pct(x.pct) + '</td></tr>'; }).join('') +
+      '<tr class="tot"><td><b>All students</b></td><td class="num"><b>' + pct(m.stuPct) + '</b></td></tr><tr><td>Staff (worked days ÷ days marked)</td><td class="num"><b>' + pct(m.staffPct) + '</b></td></tr>' +
+      '<tr><td>Staff casual leave / paid leave / absent (days)</td><td class="num">' + m.sw.cl + ' / ' + m.sw.pl + ' / ' + m.sw.absent + '</td></tr></tbody></table></div>' +
+      '<p class="muted small">Sundays and holidays are left out. Student % = present + half of half-days, out of days marked.</p></section>';
+    html += '<section class="card"><h3>🎓 New admissions (' + m.adm.length + ') and enquiries (' + m.enq + ')</h3>' + (m.adm.length ? '<ul class="mini-list">' + m.adm.map(function (s) { return '<li><span><b>' + esc(s.name) + '</b><small>' + esc(classLabel(s)) + (s.enrollNo ? ' · ' + esc(s.enrollNo) : '') + ' · ' + esc(fmtDate(s.admissionDate)) + '</small></span></li>'; }).join('') + '</ul>' : '<p class="muted">No new admissions this month.</p>') +
+      '<p class="small">Enquiries: <b>' + m.enq + '</b> · from website <b>' + m.enqWeb + '</b> · admitted <b>' + m.enqConv + '</b></p></section>';
+    var sheet = [['Monthly report', fmtMonth(ym)], [], ['Income (fees received)', m.income]];
+    Object.keys(m.byMode).forEach(function (k) { sheet.push(['  ' + k, m.byMode[k]]); });
+    sheet.push(['Expenses', m.expTot]); m.cats.forEach(function (c) { sheet.push(['  ' + c.label, c.value]); });
+    sheet.push(['Salaries', m.sal], ['Profit', m.profit], [], ['Student attendance %', m.stuPct == null ? '' : m.stuPct]);
+    m.perClass.forEach(function (x) { sheet.push(['  ' + x.c.name, x.pct == null ? '' : x.pct]); });
+    sheet.push(['Staff attendance %', m.staffPct == null ? '' : m.staffPct], ['New admissions', m.adm.length], ['Enquiries', m.enq], ['  from website', m.enqWeb], ['  admitted', m.enqConv]);
+    html = '<div class="mrep">' + html + '</div>';
+    return { title: 'Monthly report · ' + fmtMonth(ym), html: html, sheets: [{ name: 'Monthly ' + fmtMonth(ym), rows: sheet }], summary: m };
+  }
+  function monthlyShareText(ym) {
+    var m = monthlySummary(ym), p = function (v) { return v == null ? '—' : v + '%'; };
+    var lines = ['📊 *' + S.settings.schoolName + '* — ' + fmtMonth(ym), '',
+      '💰 Income: ' + inr(m.income) + ' (' + m.payCount + ' payments)', '🧾 Expenses: ' + inr(m.expTot)];
+    m.cats.forEach(function (c) { lines.push('   • ' + c.label + ': ' + inr(c.value)); });
+    lines.push('💸 Salaries: ' + inr(m.sal), (m.profit >= 0 ? '📈 Profit: ' : '📉 Loss: ') + inr(Math.abs(m.profit)), '',
+      '🧒 Student attendance: ' + p(m.stuPct), '👩‍🏫 Staff attendance: ' + p(m.staffPct), '🎓 New admissions: ' + m.adm.length, '📝 Enquiries: ' + m.enq + ' (website ' + m.enqWeb + ', admitted ' + m.enqConv + ')');
+    return lines.join('\n');
+  }
+
+  /* ---------- progress notes / report card ---------- */
+  var PN_SKILLS = ['Speaking & listening', 'Pre-reading (letters & sounds)', 'Pre-writing & fine motor', 'Numbers & counting', 'Drawing & colouring', 'Rhymes, songs & music', 'Social skills & sharing', 'Following routines', 'Physical activity & play'];
+  var PN_RATE = { 1: { label: 'Needs practice', icon: '🌱' }, 2: { label: 'Good', icon: '⭐' }, 3: { label: 'Excellent', icon: '🌟' } };
+  var PN_TERMS = ['Term 1', 'Term 2', 'Term 3', 'Annual'];
+  function pnTerm() { if (PN_TERMS.indexOf(UI.pnTerm) < 0) UI.pnTerm = PN_TERMS[0]; return UI.pnTerm; }
+  function pnSlug(s) { return String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''); }
+  function pnId(sid, year, term) { return ('pn-' + sid + '-' + pnSlug(year) + '-' + pnSlug(term)).slice(0, 140); }
+  function pnFind(sid, year, term) { var id = pnId(sid, year, term); return S.progress_notes.filter(function (n) { return n.id === id; })[0] || null; }
+  function viewProgress() {
+    var cid = b2Class('pnClass');
+    if (!cid) return noClassHTML();
+    var term = pnTerm(), year = academicYear();
+    var list = activeStudents(cid);
+    var done = list.filter(function (s) { return pnFind(s.id, year, term); }).length, shared = list.filter(function (s) { var n = pnFind(s.id, year, term); return n && n.shared; }).length;
+    var html = '<div class="toolbar">' + classSelectHTML('pnClass') + field(t('Term'), '<select data-change="pn-term">' + options(PN_TERMS.map(function (x) { return { value: x, label: t(x) }; }), term) + '</select>') +
+      '<span class="muted small">' + esc(t('Academic year')) + ' <b>' + esc(year) + '</b></span>' + (done ? '<button type="button" class="btn ghost" data-act="pn-print-all">🖨️ ' + esc(t('Print all')) + '</button>' : '') + '</div>';
+    html += '<div class="stats">' + stat('📒', t('Notes written'), done + ' / ' + list.length, className(cid) + ' · ' + t(term), 'sky') + stat('📲', t('Shared with parents'), String(shared), t('Visible in the Parents app'), 'green') + '</div>';
+    html += '<p class="muted small">' + esc(t('Rate each skill (🌱 Needs practice, ⭐ Good, 🌟 Excellent) and add a short remark. Tick “Share with parents” to show it in the Parents app.')) + '</p>';
+    if (!list.length) return html + emptyState('🌱', 'No students yet', 'Add students to write progress notes.');
+    html += '<ul class="mini-list pn-list">' + list.map(function (s) {
+      var n = pnFind(s.id, year, term);
+      var stars = n ? PN_SKILLS.filter(function (k) { return n.ratings && n.ratings[k]; }).length : 0;
+      return '<li><span><b>' + esc(s.name) + '</b><small>' + esc(classLabel(s)) + (s.enrollNo ? ' · ' + esc(s.enrollNo) : '') + ' · ' + (n ? (n.shared ? '📲 ' + esc(t('Shared')) : '📝 ' + esc(t('Saved, not shared'))) + ' · ' + stars + '/' + PN_SKILLS.length : '⏳ ' + esc(t('Not written yet'))) + '</small></span><span class="row gap">' +
+        '<button type="button" class="btn small ' + (n ? 'ghost' : 'primary') + '" data-act="pn-edit" data-id="' + esc(s.id) + '">' + (n ? '✏️ ' + esc(t('Edit')) : '➕ ' + esc(t('Write'))) + '</button>' +
+        (n ? '<button type="button" class="icon-btn" data-act="pn-print" data-id="' + esc(s.id) + '" title="Print / PDF" aria-label="Print">🖨️</button>' + pnWaBtn(s, n) : '') + '</span></li>';
+    }).join('') + '</ul>';
+    return html;
+  }
+  function pnWaText(s, n) {
+    var lines = ['🌟 *' + S.settings.schoolName + '* — ' + t('Progress note'), s.name + ' · ' + className(s.classId) + ' · ' + n.term + ' ' + n.year, ''];
+    PN_SKILLS.forEach(function (k) { var r = n.ratings && PN_RATE[n.ratings[k]]; if (r) lines.push(r.icon + ' ' + k + ': ' + r.label); });
+    if (n.remark) lines.push('', '📝 ' + n.remark);
+    if (n.teacher) lines.push('— ' + n.teacher);
+    return lines.join('\n');
+  }
+  function pnWaBtn(s, n) {
+    var ph = s.whatsapp && validPhone(s.whatsapp) ? s.whatsapp : primaryPhone(s);
+    return validPhone(ph) ? '<a class="btn small wa-btn" href="' + esc(waHref(ph, pnWaText(s, n))) + '" target="_blank" rel="noopener">' + WA_SVG + '</a>' : '';
+  }
+  function openProgressForm(s) {
+    var term = pnTerm(), year = academicYear(), n = pnFind(s.id, year, term) || {};
+    var r = n.ratings || {};
+    var rows = PN_SKILLS.map(function (k, i) {
+      return '<div class="pn-row"><span class="pn-skill">' + esc(t(k)) + '</span><span class="pn-rates" role="radiogroup" aria-label="' + esc(k) + '">' + [1, 2, 3].map(function (v) {
+        return '<label class="pn-rate"><input type="radio" name="r' + i + '" value="' + v + '"' + (+r[k] === v ? ' checked' : '') + '><span>' + PN_RATE[v].icon + ' ' + esc(t(PN_RATE[v].label)) + '</span></label>';
+      }).join('') + '</span></div>';
+    }).join('');
+    openModal({ title: t('Progress note') + ' · ' + s.name, size: 'wide', body: '<form class="form" id="pn-form" novalidate><p class="muted small">' + esc(classLabel(s)) + ' · ' + esc(t(term)) + ' · ' + esc(year) + '</p>' + rows +
+      field(t('Teacher’s remark'), '<textarea name="remark" rows="3" maxlength="1500" placeholder="' + esc(t('e.g. Aarav speaks confidently and loves rhymes. Practise holding the pencil at home.')) + '">' + esc(n.remark || '') + '</textarea>') +
+      field(t('Teacher'), '<input name="teacher" maxlength="80" value="' + esc(n.teacher || (ME && ME.name) || '') + '">') +
+      '<label class="switch-row"><input type="checkbox" name="shared"' + (n.shared ? ' checked' : '') + '><span><b>' + esc(t('Share with parents')) + '</b><br><small class="muted">' + esc(t('The parent sees this note in the Parents app (More → Progress notes).')) + '</small></span></label>' +
+      '<div class="form-actions"><button type="button" class="btn ghost" data-act="modal-close">' + esc(t('Cancel')) + '</button><button class="btn primary">' + esc(t('Save')) + '</button></div></form>',
+      onSubmit: function (f) {
+        var ratings = {};
+        PN_SKILLS.forEach(function (k, i) { var c = f.querySelector('[name=r' + i + ']:checked'); if (c) ratings[k] = +c.value; });
+        var remark = String(f.querySelector('[name=remark]').value || '').trim().slice(0, 1500);
+        if (!Object.keys(ratings).length && !remark) { toast(t('Rate at least one skill or write a remark'), 'err'); return false; }
+        var id = pnId(s.id, year, term);
+        var rec = { id: id, classId: s.classId, studentId: s.id, studentName: s.name, term: term, year: year, date: todayISO(), skills: PN_SKILLS.slice(), ratings: ratings, remark: remark,
+          teacher: String(f.querySelector('[name=teacher]').value || '').trim().slice(0, 80), shared: f.querySelector('[name=shared]').checked, by: (ME && ME.name) || '', at: new Date().toISOString() };
+        S.progress_notes = S.progress_notes.filter(function (x) { return x.id !== id; }).concat([rec]);
+        persist('progress_notes'); toast(t('Progress note saved') + (rec.shared ? ' · 📲 ' + t('shared with parents') : '')); render(); return true;
+      } });
+  }
+  function pnCardHTML(s, n) {
+    return '<section class="pn-card"><div class="pn-head"><div><b>' + esc(s.name) + '</b><br><small>' + esc(classLabel(s)) + (s.enrollNo ? ' · ' + esc(s.enrollNo) : '') + '</small></div><div class="pn-term"><b>' + esc(n.term) + '</b><br><small>' + esc(n.year) + '</small></div></div>' +
+      '<table class="table rep pn-table"><thead><tr><th>Skill</th>' + [1, 2, 3].map(function (v) { return '<th class="c">' + PN_RATE[v].icon + '<br><small>' + esc(PN_RATE[v].label) + '</small></th>'; }).join('') + '</tr></thead><tbody>' +
+      (n.skills && n.skills.length ? n.skills : PN_SKILLS).map(function (k) { var v = n.ratings && +n.ratings[k]; return '<tr><td>' + esc(k) + '</td>' + [1, 2, 3].map(function (x) { return '<td class="c">' + (v === x ? '✔' : '') + '</td>'; }).join('') + '</tr>'; }).join('') + '</tbody></table>' +
+      '<div class="pn-remark"><b>Teacher’s remark</b><p>' + esc(n.remark || '—') + '</p></div><div class="pn-sign"><span>' + esc(n.teacher || '') + '<br><small>Class teacher</small></span><span><br><small>Principal</small></span><span><br><small>Parent</small></span></div></section>';
+  }
+  function printProgress(list) {
+    if (!list.length) return;
+    var title = list.length === 1 ? 'Progress note · ' + list[0].s.name : 'Progress notes · ' + className(list[0].s.classId);
+    printDoc(title + ' · ' + list[0].n.term + ' ' + list[0].n.year, list.map(function (x) { return pnCardHTML(x.s, x.n); }).join('<div class="pn-break"></div>'), 'Little Wings ' + title);
+  }
+
+  var V212_ACTIONS = {
+    'rem-auto-edit': function () { if (isAdmin()) openAutoRemindForm(); },
+    'rem-prepare': prepareRemindersNow,
+    'apush-on': apushOn, 'apush-off': apushOff,
+    'apush-test': function () {
+      APUSH.busy = true; myAlertsRefresh();
+      pushCall('test').then(function (r) { toast(r && r.sent ? t('Test alert sent') : t('No phone got the alert. Turn alerts off and on again.'), r && r.sent ? 'ok' : 'err'); })
+        .catch(function (e) { toast(e.message, 'err'); }).then(function () { APUSH.busy = false; myAlertsRefresh(); });
+    },
+    'rep-share': function () {
+      var ym = UI.repMonth || thisMonth(), txt = monthlyShareText(ym);
+      if (navigator.share) navigator.share({ title: 'Monthly report ' + fmtMonth(ym), text: txt }).catch(function () {});
+      else window.open('https://wa.me/?text=' + encodeURIComponent(txt), '_blank', 'noopener');
+    },
+    'pn-edit': function (el) { var s = studentById(attr(el, 'id')); if (s) openProgressForm(s); },
+    'pn-print': function (el) { var s = studentById(attr(el, 'id')), n = s && pnFind(s.id, academicYear(), pnTerm()); if (n) printProgress([{ s: s, n: n }]); },
+    'pn-print-all': function () {
+      var cid = b2Class('pnClass'), y = academicYear(), tm = pnTerm();
+      printProgress(activeStudents(cid).map(function (s) { return { s: s, n: pnFind(s.id, y, tm) }; }).filter(function (x) { return x.n; }));
+    }
+  };
+  var V212_CHANGES = {
+    'rem-lang': function (el) { UI.remLang = el.value; lsSet('lw-rem-lang', el.value); render(); },
+    'rem-now': function (el) { UI.remNowOnly = !!el.checked; render(); },
+    'pn-term': function (el) { UI.pnTerm = el.value; render(); }
+  };
 
   /* ---------- routes, actions, forms ---------- */
   Object.assign(ROUTES, {
     homework: { title: 'Homework & updates', icon: '📚', roles: ['admin', 'teacher'], render: viewHomework },
     timetable: { title: 'Timetable', icon: '🗓️', roles: ['admin', 'teacher'], render: viewTimetable },
     exams: { title: 'Exams & reports', icon: '📝', roles: ['admin', 'teacher'], render: viewExams },
+    progress: { title: 'Progress notes', icon: '🌟', roles: ['admin', 'teacher'], render: viewProgress },
     gallery: { title: 'Gallery', icon: '🖼️', roles: ['admin', 'teacher'], render: viewGallery },
     transport: { title: 'Transport', icon: '🚐', roles: ['admin'], render: viewTransport },
     idcards: { title: 'ID cards & TC', icon: '🪪', roles: ['admin'], render: viewIdCards },
@@ -4520,7 +4866,7 @@
   // Daily work first, then students & admissions, money, school calendar/photos, admin tools.
   var NAV_GROUPS = [
     { id: 'daily', title: 'Daily', icon: '☀️', items: ['dashboard', 'attendance', 'homework', 'notices', 'feedback'] },
-    { id: 'students', title: 'Students', icon: '🧒', items: ['classes', 'enquiries', 'exams', 'timetable', 'transport', 'idcards', 'promotion'] },
+    { id: 'students', title: 'Students', icon: '🧒', items: ['classes', 'enquiries', 'exams', 'progress', 'timetable', 'transport', 'idcards', 'promotion'] },
     { id: 'money', title: 'Money', icon: '💰', items: ['fees', 'pending', 'expenses', 'staff', 'reports'] },
     { id: 'school', title: 'School', icon: '🏫', items: ['gallery', 'holidays'] },
     { id: 'admin', title: 'Admin', icon: '🛠️', items: ['settings', 'backup', 'audit'] }
@@ -4549,9 +4895,9 @@
     }).join('');
   }
   var MORE_SUB = {
-    notices: 'School and class notices', pending: 'Dues and WhatsApp reminders', reports: 'Fees, attendance, enquiries, profit', expenses: 'Rent, snacks, stationery…',
+    notices: 'School and class notices', pending: 'Dues, WhatsApp reminders, auto reminder', reports: 'Monthly report, fees, attendance, profit', expenses: 'Rent, snacks, stationery…',
     staff: 'Staff, salary, staff attendance', holidays: 'Holidays and events', backup: 'Download Excel / JSON backup', settings: 'School, fee rules, logins',
-    homework: 'Daily homework, learning and meal notes', timetable: 'Weekly class timetable', exams: 'Marks, grades and report cards', gallery: 'School photos and videos',
+    homework: 'Daily homework, learning and meal notes', timetable: 'Weekly class timetable', exams: 'Marks, grades and report cards', progress: 'Skill ratings and teacher remarks per term', gallery: 'School photos and videos',
     transport: 'Vans, drivers and van fees', idcards: 'Printable ID cards and TC', promotion: 'Move students to the next class', feedback: 'Messages from parents', audit: 'Who changed what'
   };
 
@@ -5208,7 +5554,7 @@
     'tpl-reset': function () {
       confirmBox('Reset both WhatsApp messages to the default wording?', { ok: 'Reset', danger: false, title: 'Reset messages' }).then(function (ok) {
         if (!ok) return;
-        S.settings.tplFee = ''; S.settings.tplBirthday = ''; persist('settings'); toast('Messages reset'); render();
+        S.settings.tplFee = ''; S.settings.tplFeeTe = ''; S.settings.tplBirthday = ''; persist('settings'); toast('Messages reset'); render();
       });
     },
     'csv': function (el) { exportCSV(attr(el, 't')); },
@@ -5260,6 +5606,8 @@
     }
   };
   Object.keys(B2_ACTIONS).forEach(function (k) { ACTIONS[k] = B2_ACTIONS[k]; });
+  Object.keys(V212_ACTIONS).forEach(function (k) { ACTIONS[k] = V212_ACTIONS[k]; });
+  Object.keys(V212_CHANGES).forEach(function (k) { CHANGES[k] = V212_CHANGES[k]; });
   Object.keys(B2_CHANGES).forEach(function (k) { CHANGES[k] = B2_CHANGES[k]; });
 
   document.addEventListener('click', function (e) {

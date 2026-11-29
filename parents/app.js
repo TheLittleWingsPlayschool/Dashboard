@@ -1,5 +1,5 @@
 /*!
- * Little Wings Parents (v1.8.0) — attendance, homework & daily updates, timetable,
+ * Little Wings Parents (v1.9.0) — attendance, homework & daily updates, timetable,
  * report cards, gallery, notices, holidays, fee receipts, feedback and phone alerts.
  * Plain static app, no build step. Talks to the school's Supabase project with
  * the PUBLIC publishable key only; what a parent can see is decided by the
@@ -11,7 +11,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '1.8.0';
+  var VERSION = '1.9.0';
   // Part B (language toggle + phone alerts): on since v1.5.0.
   var PART_B = true;
   var TZ = 'Asia/Kolkata';
@@ -33,7 +33,7 @@
   var KINDS = { Homework: { emoji: '📚', label: 'Homework' }, Learned: { emoji: '🧠', label: 'What we learned' }, Meal: { emoji: '🍱', label: 'Meal' } };
   var DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   var MAIN_TABS = ['home', 'calendar', 'updates', 'notices', 'more'];
-  var SUB_TABS = ['fees', 'timetable', 'reports', 'gallery', 'feedback', 'alerts'];
+  var SUB_TABS = ['fees', 'timetable', 'reports', 'progress', 'gallery', 'feedback', 'alerts'];
   var CLASS_MEDIA_RE = /^(toddlers|nursery|lkg|ukg)\/[A-Za-z0-9_-]{1,64}\.jpg$/;
   var GALLERY_RE = /^[A-Za-z0-9_-]{1,64}\/[A-Za-z0-9_-]{1,64}\.(jpg|webp|mp4|webm|mov)$/;
 
@@ -244,6 +244,16 @@
       'Not found.': 'नहीं मिला।', 'Connect to the internet to see this.': 'इसे देखने के लिए इंटरनेट से जुड़ें।'
     }
   };
+  (function () {
+    var add = function (o, x) { Object.keys(x).forEach(function (k) { if (!o[k]) o[k] = x[k]; }); };
+    add(I18N.te, { 'Progress notes': 'ప్రగతి నివేదికలు', 'Progress note': 'ప్రగతి నివేదిక', 'Skill': 'నైపుణ్యం', 'Rating': 'స్థాయి', 'Needs practice': 'ఇంకా సాధన కావాలి', 'Good': 'బాగుంది', 'Excellent': 'అద్భుతం',
+      'Teacher’s remark': 'టీచర్ అభిప్రాయం', 'No progress notes yet. They appear here when the teacher shares them.': 'ఇంకా ప్రగతి నివేదికలు లేవు. టీచర్ పంచుకున్నప్పుడు ఇక్కడ కనిపిస్తాయి.',
+      'Term 1': 'టర్మ్ 1', 'Term 2': 'టర్మ్ 2', 'Term 3': 'టర్మ్ 3', 'Annual': 'వార్షికం',
+      'Speaking & listening': 'మాట్లాడటం & వినడం', 'Pre-reading (letters & sounds)': 'చదవడానికి సిద్ధత (అక్షరాలు & శబ్దాలు)', 'Pre-writing & fine motor': 'రాయడానికి సిద్ధత & చేతి నైపుణ్యం', 'Numbers & counting': 'సంఖ్యలు & లెక్కింపు',
+      'Drawing & colouring': 'బొమ్మలు & రంగులు', 'Rhymes, songs & music': 'రైమ్స్, పాటలు & సంగీతం', 'Social skills & sharing': 'సామాజిక నైపుణ్యం & పంచుకోవడం', 'Following routines': 'దినచర్య పాటించడం', 'Physical activity & play': 'శారీరక శ్రమ & ఆటలు' });
+    add(I18N.hi, { 'Progress notes': 'प्रगति रिपोर्ट', 'Progress note': 'प्रगति रिपोर्ट', 'Skill': 'कौशल', 'Rating': 'स्तर', 'Needs practice': 'अभ्यास चाहिए', 'Good': 'अच्छा', 'Excellent': 'उत्कृष्ट',
+      'Teacher’s remark': 'शिक्षक की टिप्पणी', 'No progress notes yet. They appear here when the teacher shares them.': 'अभी कोई प्रगति रिपोर्ट नहीं। शिक्षक के साझा करने पर यहाँ दिखेगी।', 'Annual': 'वार्षिक' });
+  })();
   var LANGS = [['en', 'English'], ['te', 'తెలుగు'], ['hi', 'हिन्दी']];
   var LANG = (function () { if (!PART_B) return 'en'; try { var l = localStorage.getItem('lw-lang'); return l === 'te' || l === 'hi' ? l : 'en'; } catch (e) { return 'en'; } })();
   function t(s) {
@@ -298,7 +308,7 @@
     if (!S) return;
     var kids = (S.children || []).map(function (k) { return { id: k.id, name: k.name, classId: k.classId, section: k.section || '', status: k.status || 'Active', photoPath: k.photoPath || '' }; });
     lsSet(cacheKey(), { v: 3, name: S.name, phone: S.phone, children: kids, cur: S.cur, att: S.att, fees: S.fees, notices: S.notices, holidays: S.holidays || [],
-      posts: S.posts, tt: S.tt, rc: S.rc, albums: S.albums, fb: S.fb, savedAt: S.savedAt });
+      posts: S.posts, tt: S.tt, rc: S.rc, pn: S.pn, albums: S.albums, fb: S.fb, savedAt: S.savedAt });
   }
   function clearAllLocal() {
     try { Object.keys(localStorage).forEach(function (k) { if (k.indexOf('lwp_') === 0) localStorage.removeItem(k); }); } catch (e) { /* ignore */ }
@@ -403,7 +413,7 @@
   function start(user) {
     var email = user.email || '';
     S = { uid: user.id, name: '', phone: email.split('@')[1] === DOMAIN ? email.split('@')[0] : '', children: [], cur: '', month: thisMonth(), att: {}, fees: {}, notices: [], holidays: [],
-      posts: {}, tt: {}, rc: {}, albums: null, fb: null, savedAt: null, error: '' };
+      posts: {}, tt: {}, rc: {}, pn: {}, albums: null, fb: null, savedAt: null, error: '' };
     // Language saved with the login is used on a new phone (this phone's choice wins).
     var ml = user.user_metadata && user.user_metadata.lw_lang;
     if (PART_B && !localStorage.getItem('lw-lang') && (ml === 'te' || ml === 'hi') && ml !== LANG) applyLang(ml, false);
@@ -412,7 +422,7 @@
       S.name = c.name || ''; S.children = Array.isArray(c.children) ? c.children : []; S.cur = c.cur || '';
       S.att = c.att && typeof c.att === 'object' ? c.att : {}; S.fees = c.fees && typeof c.fees === 'object' ? c.fees : {}; S.notices = arr(c.notices); S.holidays = arr(c.holidays); S.savedAt = c.savedAt || null;
       if (c.v === 3) {
-        S.posts = c.posts && typeof c.posts === 'object' ? c.posts : {}; S.tt = c.tt && typeof c.tt === 'object' ? c.tt : {}; S.rc = c.rc && typeof c.rc === 'object' ? c.rc : {};
+        S.posts = c.posts && typeof c.posts === 'object' ? c.posts : {}; S.tt = c.tt && typeof c.tt === 'object' ? c.tt : {}; S.rc = c.rc && typeof c.rc === 'object' ? c.rc : {}; S.pn = c.pn && typeof c.pn === 'object' ? c.pn : {};
         S.albums = Array.isArray(c.albums) ? c.albums : null; S.fb = Array.isArray(c.fb) ? c.fb : null;
       }
     }
@@ -492,6 +502,14 @@
       S.rc[sid] = (r.data || []).map(function (x) { return { id: x.exam_id, exam: x.exam || {}, marks: x.marks || {}, remarks: x.remarks || '', classId: x.class_id }; });
     }));
   }
+  // v1.9: progress notes (skill ratings + teacher remark) that the school shared.
+  function loadProgress(sid) {
+    return soft(SB.rpc('parent_progress_notes', { p_student: sid }).then(function (r) {
+      if (r.error) throw r.error;
+      S.pn = S.pn || {};
+      S.pn[sid] = (r.data || []).map(function (x) { return { id: x.id, term: x.term || '', year: x.year || '', day: x.day || '', skills: arr(x.skills).map(String).slice(0, 20), ratings: x.ratings && typeof x.ratings === 'object' ? x.ratings : {}, remark: x.remark || '', teacher: x.teacher || '', classId: x.class_id }; });
+    }));
+  }
   function loadAlbums() {
     return soft(SB.rpc('parent_albums').then(function (r) {
       if (r.error) throw r.error;
@@ -512,13 +530,14 @@
     if (tb === 'updates' || tb === 'home') return k ? ['posts:' + k.id, function () { return loadPosts(k.id); }] : null;
     if (tb === 'timetable') return k ? ['tt:' + k.id, function () { return loadTimetable(k.id); }] : null;
     if (tb === 'reports') return k ? ['rc:' + k.id, function () { return loadReports(k.id); }] : null;
+    if (tb === 'progress') return k ? ['pn:' + k.id, function () { return loadProgress(k.id); }] : null;
     if (tb === 'gallery') return ['albums', loadAlbums];
     if (tb === 'feedback') return ['fb', loadFeedback];
     return null;
   }
   function has(key) {
     var p = key.split(':');
-    return p[0] === 'posts' ? !!S.posts[p[1]] : p[0] === 'tt' ? !!S.tt[p[1]] : p[0] === 'rc' ? !!S.rc[p[1]] : p[0] === 'albums' ? !!S.albums : p[0] === 'fb' ? !!S.fb : true;
+    return p[0] === 'posts' ? !!S.posts[p[1]] : p[0] === 'tt' ? !!S.tt[p[1]] : p[0] === 'rc' ? !!S.rc[p[1]] : p[0] === 'pn' ? !!(S.pn && S.pn[p[1]]) : p[0] === 'albums' ? !!S.albums : p[0] === 'fb' ? !!S.fb : true;
   }
   function ensure(tb, force) {
     var n = needFor(tb);
@@ -641,7 +660,7 @@
   }
   function tile(tb, icon, label, extra) { return '<button class="tile" data-act="tab" data-tab="' + tb + '"><span class="ti">' + icon + '</span><span>' + esc(t(label)) + '</span>' + (extra || '') + '</button>'; }
   function tilesHTML() {
-    return '<div class="tiles">' + tile('updates', '📚', 'Updates', newPosts() ? '<i class="dot">' + Math.min(newPosts(), 9) + '</i>' : '') + tile('timetable', '🗓️', 'Timetable') + tile('reports', '📄', 'Report cards') +
+    return '<div class="tiles">' + tile('updates', '📚', 'Updates', newPosts() ? '<i class="dot">' + Math.min(newPosts(), 9) + '</i>' : '') + tile('timetable', '🗓️', 'Timetable') + tile('reports', '📄', 'Report cards') + tile('progress', '🌟', 'Progress notes') +
       tile('gallery', '📸', 'Gallery') + tile('fees', '💰', 'Fees') + tile('feedback', '💬', 'Feedback') + '</div>';
   }
   function viewHome() {
@@ -714,7 +733,7 @@
     return html;
   }
   function viewMore() {
-    return '<section class="card"><h2>➕ ' + esc(t('More')) + '</h2>' + '<div class="tiles">' + tile('fees', '💰', 'Fees') + tile('timetable', '🗓️', 'Timetable') + tile('reports', '📄', 'Report cards') +
+    return '<section class="card"><h2>➕ ' + esc(t('More')) + '</h2>' + '<div class="tiles">' + tile('fees', '💰', 'Fees') + tile('timetable', '🗓️', 'Timetable') + tile('reports', '📄', 'Report cards') + tile('progress', '🌟', 'Progress notes') +
       tile('gallery', '📸', 'Gallery') + tile('feedback', '💬', 'Feedback') + (PART_B ? tile('alerts', '🔔', 'Alerts', PUSH.on ? '<i class="ok">✓</i>' : '') : '') + '</div></section>' +
       (PART_B ? '<section class="card"><h2>🌐 ' + esc(t('Language')) + '</h2><p class="muted small">' + esc(t('Choose the app language. It is saved on this phone.')) + '</p>' + langPicker() + '</section>' : '') +
       '<section class="card"><button class="btn ghost block" data-act="account">👤 ' + esc(t('My account')) + '</button></section>';
@@ -869,6 +888,49 @@
         (r.pct != null ? '<span class="rc-pct">' + r.pct + '% · ' + gradeOf(r.pct) + '</span>' : '') + '<button class="btn small sky" data-act="rc-open" data-id="' + esc(x.id) + '">' + esc(t('Open')) + '</button></li>';
     }).join('') + '</ul></section>';
   }
+  var PN_RATE = { 1: ['🌱', 'Needs practice'], 2: ['⭐', 'Good'], 3: ['🌟', 'Excellent'] };
+  function pnFind(id) { var k = child(); return k && S.pn ? arr(S.pn[k.id]).filter(function (x) { return x.id === id; })[0] : null; }
+  function pnRows(x) { return (x.skills.length ? x.skills : Object.keys(x.ratings)).filter(function (sk) { return PN_RATE[x.ratings[sk]]; }).map(function (sk) { var r = PN_RATE[x.ratings[sk]]; return { skill: sk, icon: r[0], label: r[1] }; }); }
+  function pnHTML(x) {
+    var k = child(), sc = school();
+    return '<article class="rc"><header class="rc-head"><img src="../assets/logo.jpeg" alt="" width="58" height="58"><div><h1>' + esc(sc.name) + '</h1><p>' + esc(sc.address) + (sc.phone ? ' · ' + esc(sc.phone) : '') + '</p></div></header>' +
+      '<h2 class="rc-title">' + esc(t('Progress note')) + ' · ' + esc(t(x.term)) + (x.year ? ' · ' + esc(x.year) : '') + '</h2>' +
+      '<div class="rc-meta"><span>' + esc(t('Name')) + ': <b>' + esc(k.name) + '</b></span><span>' + esc(t('Class')) + ': <b>' + esc(className(x.classId || k.classId) + (k.section ? ' · ' + k.section : '')) + '</b></span>' + (x.day ? '<span>' + esc(shortDate(x.day)) + '</span>' : '') + '</div>' +
+      '<table class="rc-tbl"><thead><tr><th>' + esc(t('Skill')) + '</th><th>' + esc(t('Rating')) + '</th></tr></thead><tbody>' + pnRows(x).map(function (y) {
+        return '<tr><td>' + esc(t(y.skill)) + '</td><td><b>' + y.icon + ' ' + esc(t(y.label)) + '</b></td></tr>';
+      }).join('') + '</tbody></table>' +
+      '<div class="rc-rem"><b>' + esc(t('Teacher’s remark')) + '</b><p>' + esc(x.remark || '—') + '</p></div>' +
+      '<p class="rc-key">🌱 ' + esc(t('Needs practice')) + ' · ⭐ ' + esc(t('Good')) + ' · 🌟 ' + esc(t('Excellent')) + '</p>' +
+      '<div class="rc-sign"><div>' + esc(x.teacher || t('Class teacher')) + '</div><div>' + esc(t('Principal')) + '</div><div>' + esc(t('Parent')) + '</div></div></article>';
+  }
+  function pnText(x) {
+    var k = child(), sc = school();
+    return '🌟 ' + sc.name + ' – ' + t('Progress note') + '\n' + k.name + ' (' + className(x.classId || k.classId) + ') · ' + t(x.term) + ' ' + x.year + '\n\n' +
+      pnRows(x).map(function (y) { return y.icon + ' ' + t(y.skill) + ': ' + t(y.label); }).join('\n') + (x.remark ? '\n\n📝 ' + x.remark : '') + (x.teacher ? '\n– ' + x.teacher : '');
+  }
+  function viewProgress() {
+    var k = child();
+    if (!k) return noChild();
+    ensure('progress');
+    var l = S.pn && S.pn[k.id], head = backBar('🌟 ' + esc(t('Progress notes')));
+    if (!l) return head + (online ? '<div class="spinner"></div>' : '<p class="note warn">' + esc(t('Connect to the internet to see this.')) + '</p>');
+    if (!l.length) return head + '<section class="card"><div class="empty"><div class="e">🌟</div><p>' + esc(t('No progress notes yet. They appear here when the teacher shares them.')) + '</p></div></section>';
+    return head + '<section class="card"><ul class="rc-list">' + l.map(function (x) {
+      var rows = pnRows(x), top = rows.filter(function (y) { return y.icon === '🌟'; }).length;
+      return '<li><div><b>' + esc(t(x.term)) + (x.year ? ' · ' + esc(x.year) : '') + '</b><small>' + esc([x.day ? shortDate(x.day) : '', x.teacher].filter(Boolean).join(' · ')) + '</small></div>' +
+        (rows.length ? '<span class="rc-pct">🌟 ' + top + ' / ' + rows.length + '</span>' : '') + '<button class="btn small sky" data-act="pn-open" data-id="' + esc(x.id) + '">' + esc(t('Open')) + '</button></li>';
+    }).join('') + '</ul></section>';
+  }
+  function openPN(id) {
+    var x = pnFind(id); if (!x) return;
+    $('#sheet-root').innerHTML = '<div class="sheet-bg" data-act="sheet-bg"><div class="sheet wide" id="pn-sheet" role="dialog" aria-modal="true" aria-label="' + esc(t('Progress note')) + '"><div class="sheet-head"><h2>🌟 ' + esc(t('Progress note')) + '</h2><button class="icon-btn" data-act="sheet-close" aria-label="' + esc(t('Close')) + '">✕</button></div>' +
+      '<div class="rc-preview">' + pnHTML(x) + '</div>' +
+      '<div class="rcpt-actions">' + pShareButtons('pn', id, t('Share')) +
+      '<button class="btn ghost" data-act="pn-print" data-id="' + esc(id) + '">🖨️ ' + esc(t('Print')) + '</button>' +
+      '<a class="btn ghost" href="https://wa.me/?text=' + encodeURIComponent(pnText(x)) + '" target="_blank" rel="noopener">💬 ' + esc(t('Text only')) + '</a></div></div></div>';
+    document.body.classList.add('sheet-open');
+    pPrepare('pn', id);
+  }
   function openRC(id) {
     var x = rcFind(id); if (!x) return;
     $('#sheet-root').innerHTML = '<div class="sheet-bg" data-act="sheet-bg"><div class="sheet wide" id="rc-sheet" role="dialog" aria-modal="true" aria-label="' + esc(t('Report card')) + '"><div class="sheet-head"><h2>📄 ' + esc(t('Report card')) + '</h2><button class="icon-btn" data-act="sheet-close" aria-label="' + esc(t('Close')) + '">✕</button></div>' +
@@ -900,6 +962,16 @@
         note: { label: t('Remarks'), text: x.remarks || '—' }, small: t('Grades: A+ 90%+ · A 75%+ · B 60%+ · C 45%+ · D below 45% · AB absent'),
         signs: [t('Class teacher'), t('Principal'), t('Parent')], footer: 'This is a computer-generated report card.' };
       return { what: t('Report card'), name: 'Report card - ' + k.name + ' - ' + (e.name || ''), title: t('Report card') + ' · ' + k.name, text: rcText(x), stamp: pHash(JSON.stringify(spec)), canvas: function () { return L.docCanvas(spec); } };
+    }
+    if (kind === 'pn') {
+      var n = pnFind(id), kk = child(); if (!n || !kk) return null;
+      var sc2 = school();
+      var spec2 = { school: sc2, logo: '../assets/logo.jpeg', tag: 'PROGRESS NOTE', title: t('Progress note') + ' · ' + t(n.term) + (n.year ? ' · ' + n.year : ''),
+        meta: [[t('Name'), kk.name], [t('Class'), className(n.classId || kk.classId) + (kk.section ? ' · ' + kk.section : '')]],
+        table: { head: [t('Skill'), t('Rating')], widths: [0.6, 0.4], rows: pnRows(n).map(function (y) { return [t(y.skill), t(y.label)]; }), foot: null },
+        note: { label: t('Teacher’s remark'), text: n.remark || '—' }, small: t('Needs practice') + ' · ' + t('Good') + ' · ' + t('Excellent'),
+        signs: [n.teacher || t('Class teacher'), t('Principal'), t('Parent')], footer: 'This is a computer-generated progress note.' };
+      return { what: t('Progress note'), name: 'Progress note - ' + kk.name + ' - ' + n.term + ' ' + n.year, title: t('Progress note') + ' · ' + kk.name, text: pnText(n), stamp: pHash(JSON.stringify(spec2)), canvas: function () { return L.docCanvas(spec2); } };
     }
     return null;
   }
@@ -1159,7 +1231,7 @@
   }
   function updateNavDot() { var n = $('.bottomnav'); if (n) n.outerHTML = nav(); }
 
-  var VIEWS = { home: viewHome, calendar: viewCalendar, updates: viewUpdates, notices: viewNotices, more: viewMore, fees: viewFees, timetable: viewTimetable, reports: viewReports, gallery: viewGallery, feedback: viewFeedback, alerts: viewAlerts };
+  var VIEWS = { home: viewHome, calendar: viewCalendar, updates: viewUpdates, notices: viewNotices, more: viewMore, fees: viewFees, timetable: viewTimetable, reports: viewReports, progress: viewProgress, gallery: viewGallery, feedback: viewFeedback, alerts: viewAlerts };
   if (!PART_B) delete VIEWS.alerts;
   function render() {
     if (!S) return;
@@ -1248,6 +1320,8 @@
     'rcpt-print': function (el) { var r = receiptFor(el.getAttribute('data-id')); if (r) window.LWReceipt.print([r], 'Receipt ' + r.receiptNo + ' - ' + r.studentName); },
     'rcpt-img': function (el) { var r = receiptFor(el.getAttribute('data-id')); if (r) window.LWReceipt.saveImage(r, 'Receipt ' + r.receiptNo + ' - ' + r.studentName).then(function (x) { if (x === 'downloaded') toast(t('Receipt image saved')); }).catch(function () { toast(t('Could not make the image'), 'err'); }); },
     'rc-open': function (el) { openRC(el.getAttribute('data-id')); },
+    'pn-open': function (el) { openPN(el.getAttribute('data-id')); },
+    'pn-print': function (el) { var x = pnFind(el.getAttribute('data-id')); if (x) printDoc(pnHTML(x), 'Progress note - ' + child().name + ' - ' + x.term, 'rc-print'); },
     'rc-print': function (el) { var x = rcFind(el.getAttribute('data-id')); if (x) printDoc(rcHTML(x), 'Report card - ' + child().name + ' - ' + (x.exam.name || ''), 'rc-print'); },
     'tt-day': function (el) { ttDay = +el.getAttribute('data-i'); ttWeek = false; render(); },
     'tt-week': function () { ttWeek = !ttWeek; render(); },

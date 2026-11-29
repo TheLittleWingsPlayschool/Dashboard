@@ -1,19 +1,19 @@
 /*!
- * The Little Wings Dashboard service worker (v2.11.0)
+ * The Little Wings Dashboard service worker (v2.12.0)
  * Caches the app shell so the sign-in page and UI still load offline.
  * NEVER caches or intercepts Supabase API / Auth / Realtime requests.
  * Only same-origin GET requests are handled.
  */
-var CACHE_NAME = 'lw-dash-v2.11.0';
+var CACHE_NAME = 'lw-dash-v2.12.0';
 var PRECACHE = [
   './',
   './index.html',
-  './style.css?v=2.11.0',
-  './assets/receipt.css?v=2.11.0',
-  './assets/receipt.js?v=2.11.0',
-  './assets/xlsx-lite.js?v=2.11.0',
-  './app.js?v=2.11.0',
-  './config.js?v=2.11.0',
+  './style.css?v=2.12.0',
+  './assets/receipt.css?v=2.12.0',
+  './assets/receipt.js?v=2.12.0',
+  './assets/xlsx-lite.js?v=2.12.0',
+  './app.js?v=2.12.0',
+  './config.js?v=2.12.0',
   './assets/vendor/supabase-js-2.119.0.js',
   './assets/logo.jpeg',
   './assets/icons/icon-192.png',
@@ -115,4 +115,32 @@ self.addEventListener('fetch', function (event) {
   } else {
     event.respondWith(staleWhileRevalidate(request));
   }
+});
+
+/* ---------- v2.12: admin phone alerts (new website enquiry, payment, monthly reminder list) ---------- */
+var ROUTES_OK = ['dashboard', 'enquiries', 'fees', 'pending', 'reports'];
+self.addEventListener('push', function (event) {
+  var d = {};
+  try { d = event.data ? event.data.json() : {}; } catch (e) { d = { body: event.data ? event.data.text() : '' }; }
+  var opts = {
+    body: String(d.body || '').slice(0, 300),
+    icon: './assets/icons/icon-192.png',
+    badge: './assets/icons/icon-192.png',
+    data: { route: ROUTES_OK.indexOf(d.tab) !== -1 ? d.tab : 'dashboard' }
+  };
+  if (d.tag) { opts.tag = String(d.tag).slice(0, 80); opts.renotify = true; }
+  event.waitUntil(self.registration.showNotification(String(d.title || 'Little Wings').slice(0, 120), opts));
+});
+self.addEventListener('notificationclick', function (event) {
+  event.notification.close();
+  var route = (event.notification.data && event.notification.data.route) || 'dashboard';
+  if (ROUTES_OK.indexOf(route) === -1) route = 'dashboard';
+  var url = new URL('./#/' + route, self.registration.scope).href;
+  event.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function (list) {
+    for (var i = 0; i < list.length; i++) {
+      var c = list[i];
+      if (c.url.indexOf(self.registration.scope) === 0 && !/\/parents\//.test(c.url) && 'navigate' in c) { return c.navigate(url).then(function (w) { return (w || c).focus(); }).catch(function () { return c.focus(); }); }
+    }
+    return self.clients.openWindow ? self.clients.openWindow(url) : null;
+  }));
 });

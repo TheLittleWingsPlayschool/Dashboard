@@ -3,10 +3,20 @@
 // come from the function environment only and are never sent to parents,
 // teachers or stored in the database / repository.
 //
-// Required Edge Function secrets (set once in Supabase > Edge Functions > Secrets):
-//   VAPID_PUBLIC_KEY   base64url, 65-byte uncompressed P-256 public key
-//   VAPID_PRIVATE_KEY  base64url, 32-byte private scalar
-//   VAPID_SUBJECT      optional, e.g. mailto:school@example.com
+// Keys (v2.12): taken from the Edge Function secrets VAPID_PUBLIC_KEY /
+// VAPID_PRIVATE_KEY (/ VAPID_SUBJECT) when set; otherwise from Supabase Vault
+// (lw_vapid_public, lw_vapid_private) through public.lw_push_secrets(), which
+// only the service role can call. The private key never leaves the server.
+//
+// v2.12 internal calls (from database triggers / the daily pg_cron job, header
+// x-lw-internal = Vault secret lw_internal_secret):
+//   internal { kind: enquiry, ref }  -> admin phones: new website enquiry
+//   internal { kind: payment, ref }  -> admin phones: payment recorded
+//   internal { kind: monthly, ref: YYYY-MM-DD } -> on the admin's chosen day,
+//            prepare the month's fee reminder list (reminder_runs), alert the
+//            admin, and (if allowed) alert parents with a balance.
+// v2.12 admin actions: prepare_reminders (same as monthly, now), and
+//   notify kind=fee also writes public.reminder_log.
 //
 // Actions (POST JSON { action, ... }, signed-in users only):
 //   config                          -> { configured, publicKey }       (any signed-in user)
@@ -26,10 +36,32 @@ import { generateVapidKeys, sendPush, type Sub } from "./webpush.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
-const VAPID_PUBLIC = (Deno.env.get("VAPID_PUBLIC_KEY") || "").trim();
-const VAPID_PRIVATE = (Deno.env.get("VAPID_PRIVATE_KEY") || "").trim();
+let VAPID_PUBLIC = (Deno.env.get("VAPID_PUBLIC_KEY") || "").trim();
+let VAPID_PRIVATE = (Deno.env.get("VAPID_PRIVATE_KEY") || "").trim();
 const VAPID_SUBJECT = (Deno.env.get("VAPID_SUBJECT") || "mailto:thelittlewingsplayschool@gmail.com").trim();
-const CONFIGURED = /^[A-Za-z0-9_-]{86,88}$/.test(VAPID_PUBLIC) && /^[A-Za-z0-9_-]{42,44}$/.test(VAPID_PRIVATE);
+const keysOk = () => /^[A-Za-z0-9_-]{86,88}$/.test(VAPID_PUBLIC) && /^[A-Za-z0-9_-]{42,44}$/.test(VAPID_PRIVATE);
+let CONFIGURED = keysOk();
+let INTERNAL_SECRET = "";
+let keysLoaded = false;
+// Load the keys from Vault once per instance (only if the env secrets are not set).
+async function loadKeys() {
+  if (keysLoaded) return;
+  try {
+    const { data, error } = await admin.rpc("lw_push_secrets");
+    const row = Array.isArray(data) ? data[0] : data;
+    if (!error && row) {
+      if (!keysOk() && row.vapid_public && row.vapid_private) { VAPID_PUBLIC = String(row.vapid_public).trim(); VAPID_PRIVATE = String(row.vapid_private).trim(); }
+      INTERNAL_SECRET = String(row.internal_secret || "");
+      keysLoaded = true;
+    }
+  } catch (_e) { /* try again next request */ }
+  CONFIGURED = keysOk();
+}
+function sameSecret(a: string, b: string) {
+  if (!a || !b || a.length !== b.length) return false;
+  let d = 0; for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return d === 0;
+}
 const CLASSES = ["toddlers", "nursery", "lkg", "ukg"];
 const ALLOWED_ORIGINS = ["https://thelittlewingsplayschool.github.io"];
 
@@ -58,8 +90,15 @@ const T: Record<string, Record<Lang, string>> = {
   album: { en: "New photos", te: "కొత్త ఫోటోలు", hi: "नई तस्वीरें" },
   testT: { en: "Alerts are on", te: "అలర్ట్‌లు ఆన్ అయ్యాయి", hi: "अलर्ट चालू हैं" },
   testB: { en: "You will get school alerts on this phone.", te: "ఈ ఫోన్‌లో పాఠశాల అలర్ట్‌లు వస్తాయి.", hi: "इस फ़ोन पर स्कूल के अलर्ट मिलेंगे।" },
+  feeBA: { en: "{n}: balance {a} is pending. Open the app for details.", te: "{n}: {a} బకాయి ఉంది. వివరాల కోసం యాప్ తెరవండి.", hi: "{n}: {a} बाकी है। विवरण के लिए ऐप खोलें।" },
+  enqT: { en: "New website enquiry", te: "కొత్త వెబ్‌సైట్ ఎంక్వైరీ", hi: "वेबसाइट से नई पूछताछ" },
+  payT: { en: "Payment recorded", te: "ఫీజు చెల్లింపు నమోదు", hi: "भुगतान दर्ज" },
+  runT: { en: "Fee reminders ready", te: "ఫీజు గుర్తులు సిద్ధం", hi: "फीस अनुस्मारक तैयार" },
+  runB: { en: "{n} parents have a pending balance (total {a}). Open Pending fees to send.", te: "{n} మంది తల్లిదండ్రులకు బకాయి ఉంది (మొత్తం {a}). పంపడానికి Pending fees తెరవండి.", hi: "{n} अभिभावकों की फीस बाकी है (कुल {a})। भेजने के लिए Pending fees खोलें।" },
 };
-const tr = (k: string, l: Lang, n = "") => (T[k]?.[l] || T[k]?.en || k).replace("{n}", n);
+const tr = (k: string, l: Lang, n = "", a = "") => (T[k]?.[l] || T[k]?.en || k).replace("{n}", n).replace("{a}", a);
+const inr = (v: unknown) => "₹" + Math.round(Number(v) || 0).toLocaleString("en-IN");
+const istMonth = () => istDay(0).slice(0, 7);
 const cut = (s: unknown, n: number) => { const t = String(s ?? "").replace(/\s+/g, " ").trim(); return t.length > n ? t.slice(0, n - 1) + "…" : t; };
 const istDay = (offsetDays = 0) => new Date(Date.now() + 5.5 * 3600e3 + offsetDays * 864e5).toISOString().slice(0, 10);
 
@@ -91,7 +130,7 @@ async function parentsOf(opts: { classId?: string | null; studentIds?: string[] 
 }
 
 // Claim (kind, ref) in push_log. Returns the row id, or null if it was already sent.
-async function claim(kind: string, ref: string, by: string): Promise<number | null> {
+async function claim(kind: string, ref: string, by: string | null): Promise<number | null> {
   const { data, error } = await admin.from("push_log").upsert({ kind, ref, created_by: by }, { onConflict: "kind,ref", ignoreDuplicates: true }).select("id");
   if (error) throw new HttpError(500, "Could not record the alert.");
   return data && data.length ? data[0].id : null;
@@ -178,7 +217,9 @@ async function notify(c: Caller, body: Record<string, unknown>) {
     if (!s) throw new HttpError(404, "Student not found.");
     const id = await claim("fee", s.id + "|" + istDay(0), c.id); if (!id) return { ok: true, duplicate: true };
     const name = cut(s.data?.name || "your child", 40);
-    const r = await deliver(await parentsOf({ studentIds: [s.id] }), (l) => ({ title: tr("feeT", l), body: tr("feeB", l, name), tab: "fees", tag: "fee-" + s.id }), id);
+    const amt = Number(body.amount) > 0 ? inr(body.amount) : "";
+    const r = await deliver(await parentsOf({ studentIds: [s.id] }), (l) => ({ title: tr("feeT", l), body: amt ? tr("feeBA", l, name, amt) : tr("feeB", l, name), tab: "fees", tag: "fee-" + s.id }), id);
+    await admin.from("reminder_log").insert({ student_id: s.id, month: istMonth(), channel: "push", status: r.sent ? "sent" : "failed", amount: Number(body.amount) > 0 ? Number(body.amount) : null, detail: r.devices ? r.sent + "/" + r.devices + " devices" : "no devices", created_by: c.id });
     return { ok: true, ...r };
   }
   if (kind === "album") {
@@ -194,6 +235,87 @@ async function notify(c: Caller, body: Record<string, unknown>) {
   throw new HttpError(400, "Unknown alert type.");
 }
 
+// ---------- v2.12: admin alerts + monthly reminder run ----------
+async function adminIds(): Promise<string[]> {
+  const { data } = await admin.from("profiles").select("id").eq("role", "admin").limit(20);
+  return (data || []).map((r: { id: string }) => r.id);
+}
+type Pend = { id: string; name: string; classId: string; section: string; enrollNo: string | null; parent: string; phone: string; total: number; now: number };
+
+async function prepareReminders(by: string | null, source: "auto" | "manual", parentsAllowed: boolean) {
+  const month = istMonth();
+  const { data: list, error } = await admin.rpc("lw_reminder_list");
+  if (error) throw new HttpError(500, "Could not work out the pending list.");
+  const rows = (Array.isArray(list) ? list : []) as Pend[];
+  const total = Math.round(rows.reduce((a, x) => a + (Number(x.total) || 0), 0));
+  const { data: set } = await admin.from("settings").select("data").eq("id", 1).maybeSingle();
+  const feesShown = set?.data?.showFeesToParents === true;
+  let parentsSent = 0;
+  if (CONFIGURED && parentsAllowed && feesShown) {
+    for (const x of rows.slice(0, 500)) {
+      const id = await claim("fee", x.id + "|" + istDay(0), by);
+      if (!id) continue;
+      const name = cut(x.name || "your child", 40);
+      const r = await deliver(await parentsOf({ studentIds: [x.id] }), (l) => ({ title: tr("feeT", l), body: tr("feeBA", l, name, inr(x.total)), tab: "fees", tag: "fee-" + x.id }), id);
+      parentsSent += r.sent;
+      await admin.from("reminder_log").insert({ student_id: x.id, month, channel: "auto_push", status: r.sent ? "sent" : (r.devices ? "failed" : "skipped"), amount: Number(x.total) || 0, detail: r.devices ? r.sent + "/" + r.devices + " devices" : "parent has no alerts on", created_by: by });
+    }
+  }
+  let adminSent = 0;
+  if (CONFIGURED && rows.length) {
+    const r = await deliver(await adminIds(), (l) => ({ title: tr("runT", l), body: tr("runB", l, String(rows.length), inr(total)), tab: "pending", tag: "run-" + month }), null);
+    adminSent = r.sent;
+  }
+  const { error: e2 } = await admin.from("reminder_runs").upsert({ month, data: rows, count: rows.length, total, admin_sent: adminSent, parents_sent: parentsSent, source, created_at: new Date().toISOString() }, { onConflict: "month" });
+  if (e2) throw new HttpError(500, "Could not save the reminder list.");
+  return { ok: true, month, count: rows.length, total, adminSent, parentsSent, feesShown, configured: CONFIGURED };
+}
+
+function autoCfg(d: Record<string, unknown> | null | undefined) {
+  const a = (d && typeof d.autoRemind === "object" && d.autoRemind) ? d.autoRemind as Record<string, unknown> : {};
+  // 1–31; a day the month does not have (e.g. 31 in November) means its last day.
+  const day = Math.min(31, Math.max(1, parseInt(String(a.day ?? 5), 10) || 5));
+  return { on: a.on === true, day, parents: a.parents === true };
+}
+
+async function internal(body: Record<string, unknown>) {
+  const kind = String(body.kind || ""), ref = String(body.ref || "").slice(0, 140);
+  if (kind === "enquiry") {
+    if (!CONFIGURED) return { ok: true, configured: false };
+    const { data: e } = await admin.from("enquiries").select("id, data, deleted, created_at").eq("id", ref).maybeSingle();
+    if (!e || e.deleted) return { ok: true, skipped: "missing" };
+    if (Date.now() - Date.parse(e.created_at) > 864e5) return { ok: true, skipped: "old" };
+    const id = await claim("enquiry", e.id, null); if (!id) return { ok: true, duplicate: true };
+    const who = [cut(e.data?.childName || "Child", 40), cut(e.data?.parentName || "", 40), cut(e.data?.classWanted || "", 20)].filter(Boolean).join(" · ");
+    return { ok: true, ...(await deliver(await adminIds(), (l) => ({ title: "📝 " + tr("enqT", l), body: who, tab: "enquiries", tag: "enq-" + e.id }), id)) };
+  }
+  if (kind === "payment") {
+    if (!CONFIGURED) return { ok: true, configured: false };
+    const { data: p } = await admin.from("payments").select("id, data, deleted, created_at").eq("id", ref).maybeSingle();
+    if (!p || p.deleted) return { ok: true, skipped: "missing" };
+    if (Date.now() - Date.parse(p.created_at) > 864e5) return { ok: true, skipped: "old" };
+    const id = await claim("payment", p.id, null); if (!id) return { ok: true, duplicate: true };
+    const txt = [inr(p.data?.amount), cut(p.data?.studentName || "", 40), cut(p.data?.mode || "", 10), cut(p.data?.receiptNo || "", 20)].filter(Boolean).join(" · ");
+    return { ok: true, ...(await deliver(await adminIds(), (l) => ({ title: "💰 " + tr("payT", l), body: txt, tab: "fees", tag: "pay-" + p.id }), id)) };
+  }
+  if (kind === "monthly") {
+    const { data: set } = await admin.from("settings").select("data").eq("id", 1).maybeSingle();
+    const cfg = autoCfg(set?.data);
+    if (!cfg.on) return { ok: true, skipped: "auto reminders off" };
+    const today = istDay(0);
+    const y = +today.slice(0, 4), m = +today.slice(5, 7);
+    const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    if (parseInt(today.slice(8, 10), 10) !== Math.min(cfg.day, last)) return { ok: true, skipped: "not the day" };
+    const id = await claim("auto-remind", today.slice(0, 7), null); if (!id) return { ok: true, duplicate: true };
+    let r;
+    try { r = await prepareReminders(null, "auto", cfg.parents); }
+    catch (e) { await admin.from("push_log").delete().eq("id", id); throw e; }
+    await admin.from("push_log").update({ sent: r.adminSent + r.parentsSent, failed: 0 }).eq("id", id);
+    return r;
+  }
+  throw new HttpError(400, "Unknown internal call.");
+}
+
 Deno.serve(async (req) => {
   const cors = corsHeaders(req.headers.get("Origin"));
   const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { ...cors, "Content-Type": "application/json", "Cache-Control": "no-store" } });
@@ -201,6 +323,11 @@ Deno.serve(async (req) => {
   if (req.method !== "POST") return json({ error: "POST only" }, 405);
   try {
     const body = await req.json().catch(() => ({})) as Record<string, unknown>;
+    await loadKeys();
+    if (body.action === "internal") {
+      if (!sameSecret(req.headers.get("x-lw-internal") || "", INTERNAL_SECRET)) throw new HttpError(401, "Not allowed.");
+      return json(await internal(body));
+    }
     const c = await caller(req);
     switch (body.action) {
       case "config":
@@ -219,6 +346,14 @@ Deno.serve(async (req) => {
       }
       case "notify":
         return json(await notify(c, body));
+      case "prepare_reminders": {
+        if (c.role !== "admin") throw new HttpError(403, "Only the admin can do this.");
+        const { data: set } = await admin.from("settings").select("data").eq("id", 1).maybeSingle();
+        const cfg = autoCfg(set?.data);
+        const id = await claim("prepare", c.id + "|" + new Date().toISOString().slice(0, 15), c.id);
+        if (!id) throw new HttpError(429, "Please wait a few minutes before preparing the list again.");
+        return json(await prepareReminders(c.id, "manual", body.parents === true && cfg.parents));
+      }
       default:
         throw new HttpError(400, "Unknown action.");
     }
